@@ -27,6 +27,8 @@ import { AnalyticsModule } from './analytics/analytics.module'
 import { NotificationsModule } from './notifications/notifications.module'
 import { EventEmitterModule } from '@nestjs/event-emitter'
 import { HealthModule } from './health/health.module'
+import { TypeOrmModule } from '@nestjs/typeorm'
+import { BackgroundJobEntity } from './database/entities/background-job.entity'
 
 @Injectable()
 export class LoggerMiddleware implements NestMiddleware {
@@ -43,6 +45,27 @@ export class LoggerMiddleware implements NestMiddleware {
     ConfigModule.forRoot({
       isGlobal: true,
     }),
+    TypeOrmModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
+        const url = configService.get<string>('MYSQL_URL')
+        return {
+          type: 'mysql' as const,
+          ...(url && { url }),
+          autoLoadEntities: true,
+          synchronize: false,
+          charset: 'utf8mb4',
+          timezone: 'Z',
+          retryAttempts: 5,
+          retryDelay: 3000,
+          manualInitialization: !url,
+          migrations: [__dirname + '/database/migrations/*{.js,.ts}'],
+          migrationsRun: false,
+        }
+      },
+    }),
+    TypeOrmModule.forFeature([BackgroundJobEntity]),
     EventEmitterModule.forRoot(),
     ThrottlerModule.forRoot([
       {

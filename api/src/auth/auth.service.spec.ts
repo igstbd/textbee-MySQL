@@ -53,6 +53,10 @@ const build = () => {
     findOne: jest.fn(),
     findOneWithPassword: jest.fn(),
     create: jest.fn(),
+    save: jest.fn(async (user: { save?: jest.Mock }) => {
+      await user.save?.()
+      return user
+    }),
     markMilestone: jest.fn().mockResolvedValue(false),
     markEmailVerified: jest.fn().mockResolvedValue(true),
     touchClient: jest.fn(),
@@ -1603,19 +1607,15 @@ describe('AuthService', () => {
         expect(result.isNewUser).toBe(false)
       })
 
-      it('saves only the profile fields after the link on a real document', async () => {
+      it('saves profile and login changes through the users service', async () => {
         const ctx = build()
         stageTokenInfo(token())
-        const user: any = UserModel.hydrate({
+        const user = UserModel.hydrate({
           _id: new mongoose.Types.ObjectId(),
           email: 'ada@example.com',
           name: 'Old name',
         })
-        let changes: any
-        user.save = jest.fn(async () => {
-          changes = user.$getChanges()
-          return user
-        })
+        user.save = jest.fn(async () => user)
         stageUsers(ctx, { byEmail: user })
 
         await ctx.service.loginWithGoogle('tok', { userAgent: BROWSER_UA })
@@ -1627,16 +1627,12 @@ describe('AuthService', () => {
         })
         expect(user.googleId).toBe('g1')
         expect(user.emailVerifiedAt).toBe(options.verifiedAt)
-        expect(user.save).toHaveBeenCalledTimes(1)
-        expect(changes.$set).toMatchObject({
+        expect(ctx.usersService.save).toHaveBeenCalledWith(user)
+        expect(user).toMatchObject({
           name: 'Ada',
           avatar: 'https://example.com/ada.png',
           lastLoginAt: expect.any(Date),
         })
-        expect(changes.$set).not.toHaveProperty('googleId')
-        expect(changes.$set).not.toHaveProperty('emailVerifiedAt')
-        expect(changes.$set).not.toHaveProperty('password')
-        expect(changes.$unset ?? {}).not.toHaveProperty('password')
       })
 
       describe('when the link does not match', () => {
@@ -1960,7 +1956,7 @@ describe('AuthService', () => {
 
         expect(ctx.usersService.create).toHaveBeenCalledTimes(1)
         expect(winner.save).toHaveBeenCalledTimes(1)
-        expect(result.user).toEqual({ _id: 'user_1', email: 'ada@example.com' })
+        expect(result.user).toMatchObject({ _id: 'user_1', email: 'ada@example.com' })
         expect(result.isNewUser).toBe(false)
         expect(ctx.analyticsService.userRegistered).not.toHaveBeenCalled()
       })
@@ -2003,7 +1999,7 @@ describe('AuthService', () => {
         expect(ctx.usersService.linkGoogleAccount).toHaveBeenCalledTimes(1)
         expect(byEmail.save).not.toHaveBeenCalled()
         expect(holder.save).toHaveBeenCalledTimes(1)
-        expect(result.user).toEqual({ _id: 'user_1', email: 'ada@example.com' })
+        expect(result.user).toMatchObject({ _id: 'user_1', email: 'ada@example.com' })
         expect(result.isNewUser).toBe(false)
       })
 

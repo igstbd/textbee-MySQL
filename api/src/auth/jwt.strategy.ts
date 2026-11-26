@@ -2,7 +2,7 @@ import { ExtractJwt, Strategy } from 'passport-jwt'
 import { PassportStrategy } from '@nestjs/passport'
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common'
 import { UsersService } from '../users/users.service'
-import { User } from '../users/schemas/user.schema'
+import { UserEntity } from '../database/entities/user.entity'
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -14,7 +14,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     })
   }
 
-  async validate(payload: any): Promise<User> {
+  async validate(payload: any): Promise<UserEntity> {
     const userId = payload.sub
     const user = await this.usersService.findOne({ _id: userId })
     if (!user) {

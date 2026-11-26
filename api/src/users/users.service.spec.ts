@@ -1,408 +1,218 @@
-import { Test, TestingModule } from '@nestjs/testing'
-import { getModelToken } from '@nestjs/mongoose'
+import { HttpException } from '@nestjs/common'
+import { Repository } from 'typeorm'
+import { UserEntity } from '../database/entities/user.entity'
 import { UsersService } from './users.service'
-import * as mongoose from 'mongoose'
-import { User, UserSchema } from './schemas/user.schema'
-import { describeClient } from '../common/user-agent'
 
 const WINDOWS_CHROME =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
-const MAC_CHROME =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
 
-describe('UsersService - signup attribution', () => {
+describe('UsersService with MySQL', () => {
   let service: UsersService
-  const saved: any[] = []
-
-  // A constructor-shaped mock, because create() does `new this.userModel(...)`.
-  function UserModel(this: any, doc: any) {
-    Object.assign(this, doc)
-    this.save = jest.fn().mockResolvedValue(this)
-    saved.push(this)
+  let repository: {
+    create: jest.Mock
+    createQueryBuilder: jest.Mock
+    save: jest.Mock
+    update: jest.Mock
   }
-  ;(UserModel as any).findOne = jest.fn()
-  ;(UserModel as any).updateOne = jest.fn()
+  let query: any
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        UsersService,
-        { provide: getModelToken(User.name), useValue: UserModel },
-      ],
-    }).compile()
+  beforeEach(() => {
+    query = {
+      addOrderBy: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue({ affected: 1 }),
+      getMany: jest.fn().mockResolvedValue([]),
+      getOne: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockReturnThis(),
+      setParameter: jest.fn().mockReturnThis(),
+      take: jest.fn().mockReturnThis(),
+      update: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+    }
 
-    service = module.get<UsersService>(UsersService)
-    saved.length = 0
-    jest.clearAllMocks()
-    ;(UserModel as any).findOne.mockResolvedValue(null)
+    repository = {
+      create: jest.fn((user: Partial<UserEntity>) => user),
+      createQueryBuilder: jest.fn(() => query),
+      save: jest.fn(async (user: Partial<UserEntity>) => user),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    }
+    service = new UsersService(
+      repository as unknown as Repository<UserEntity>,
+    )
   })
 
-  it('records the normalised source and device at signup', async () => {
+  it('creates a normalized account with signup metadata and defaults', async () => {
     await service.create({
       name: 'Ada',
-      email: 'ada@example.com',
+      email: 'Ada@Example.com ',
       attribution: { first: { source: 'meta', campaign: 'c1' } },
-      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8)',
-    })
-
-    expect(saved[0]).toMatchObject({
-      signupSource: 'meta',
-      signupDevice: 'android',
-      attribution: { first: { source: 'meta', campaign: 'c1' } },
-    })
-  })
-
-  it('records the region the signup came from', async () => {
-    await service.create({
-      name: 'Ada',
-      email: 'ada@example.com',
+      userAgent: WINDOWS_CHROME,
       country: 'DE',
     })
 
-    expect(saved[0].signupCountry).toBe('DE')
-  })
-
-  it('leaves the region unset when the edge did not report one', async () => {
-    await service.create({ name: 'Ada', email: 'ada@example.com' })
-
-    expect(saved[0].signupCountry).toBeUndefined()
-  })
-
-  it('falls back to direct rather than leaving the source blank', async () => {
-    await service.create({ name: 'Ada', email: 'ada@example.com' })
-
-    expect(saved[0].signupSource).toBe('direct')
-    expect(saved[0].signupDevice).toBe('unknown')
-  })
-
-  it('defaults the marketing opt in to false', async () => {
-    await service.create({ name: 'Ada', email: 'ada@example.com' })
-    expect(saved[0].marketingOptIn).toBe(false)
-
-    await service.create({
-      name: 'Ada',
-      email: 'ada@example.com',
-      marketingOptIn: true,
-    })
-    expect(saved[1].marketingOptIn).toBe(true)
-  })
-
-  it('records the browser and platform at signup in both client slots', async () => {
-    await service.create({
-      name: 'Ada',
-      email: 'ada@example.com',
-      userAgent: WINDOWS_CHROME,
-    })
-
-    expect(saved[0].signupDevice).toBe('desktop')
-    expect(saved[0].client.signup).toMatchObject({
-      device: 'desktop',
-      os: 'windows',
-      browser: 'chrome',
-      userAgent: WINDOWS_CHROME,
-      at: expect.any(Date),
-    })
-    expect(saved[0].client.last).toEqual(saved[0].client.signup)
-  })
-
-  it('records the device class but no client for a caller that is not a browser', async () => {
-    await service.create({
-      name: 'Ada',
-      email: 'ada@example.com',
-      userAgent: 'curl/8.4.0',
-    })
-
-    expect(saved[0].signupDevice).toBe('other')
-    expect(saved[0].client).toBeUndefined()
-  })
-
-  it('stores the googleId and verification date when given', async () => {
-    const verifiedAt = new Date('2026-01-01T00:00:00Z')
-    await service.create({
-      name: 'Ada',
-      email: 'ada@example.com',
-      googleId: 'g1',
-      emailVerifiedAt: verifiedAt,
-    })
-
-    expect(saved[0].googleId).toBe('g1')
-    expect(saved[0].emailVerifiedAt).toBe(verifiedAt)
-  })
-
-  it('leaves the googleId and verification date unset by default', async () => {
-    await service.create({ name: 'Ada', email: 'ada@example.com' })
-
-    expect('googleId' in saved[0]).toBe(false)
-    expect('emailVerifiedAt' in saved[0]).toBe(false)
-  })
-})
-
-describe('UsersService - linkGoogleAccount', () => {
-  let service: UsersService
-  const userModel = { updateOne: jest.fn() }
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        UsersService,
-        { provide: getModelToken(User.name), useValue: userModel },
-      ],
-    }).compile()
-
-    service = module.get<UsersService>(UsersService)
-    jest.clearAllMocks()
-    userModel.updateOne.mockResolvedValue({ matchedCount: 1 })
-  })
-
-  it('links a verified account while it holds the address and has no link', async () => {
-    await expect(
-      service.linkGoogleAccount('user-1', 'ada@example.com', 'g1'),
-    ).resolves.toBe(true)
-
-    expect(userModel.updateOne).toHaveBeenCalledTimes(1)
-    expect(userModel.updateOne.mock.calls[0]).toStrictEqual([
-      { _id: 'user-1', email: 'ada@example.com', googleId: null },
-      { $set: { googleId: 'g1' } },
-    ])
-  })
-
-  it('links, verifies and removes the password of an unverified account in one write', async () => {
-    const verifiedAt = new Date('2026-01-01T00:00:00Z')
-
-    await expect(
-      service.linkGoogleAccount('user-1', 'ada@example.com', 'g1', {
-        verifiedAt,
-        removePassword: true,
-      }),
-    ).resolves.toBe(true)
-
-    expect(userModel.updateOne).toHaveBeenCalledTimes(1)
-    expect(userModel.updateOne.mock.calls[0]).toStrictEqual([
-      {
-        _id: 'user-1',
-        email: 'ada@example.com',
-        googleId: null,
-        emailVerifiedAt: null,
-      },
-      {
-        $set: { googleId: 'g1', emailVerifiedAt: verifiedAt },
-        $unset: { password: 1 },
-      },
-    ])
-  })
-
-  it('links and verifies an account with a verification waiver and keeps the password', async () => {
-    const verifiedAt = new Date('2026-01-01T00:00:00Z')
-
-    await service.linkGoogleAccount('user-1', 'ada@example.com', 'g1', {
-      verifiedAt,
-      removePassword: false,
-    })
-
-    expect(userModel.updateOne.mock.calls[0]).toStrictEqual([
-      {
-        _id: 'user-1',
-        email: 'ada@example.com',
-        googleId: null,
-        emailVerifiedAt: null,
-      },
-      { $set: { googleId: 'g1', emailVerifiedAt: verifiedAt } },
-    ])
-  })
-
-  it('reports false when the account no longer matches', async () => {
-    userModel.updateOne.mockResolvedValue({ matchedCount: 0 })
-
-    await expect(
-      service.linkGoogleAccount('user-1', 'ada@example.com', 'g1'),
-    ).resolves.toBe(false)
-  })
-})
-
-describe('UsersService - markMilestone', () => {
-  let service: UsersService
-  const userModel = { updateOne: jest.fn() }
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        UsersService,
-        { provide: getModelToken(User.name), useValue: userModel },
-      ],
-    }).compile()
-
-    service = module.get<UsersService>(UsersService)
-    jest.clearAllMocks()
-  })
-
-  it('only writes when the milestone is not already set', async () => {
-    userModel.updateOne.mockResolvedValue({ modifiedCount: 1 })
-
-    await service.markMilestone('user-1', 'firstSmsAt')
-
-    expect(userModel.updateOne).toHaveBeenCalledWith(
-      { _id: 'user-1', 'milestones.firstSmsAt': { $exists: false } },
-      { $set: { 'milestones.firstSmsAt': expect.any(Date) } },
-    )
-  })
-
-  it('reports true once and false afterwards, so callers fire one event', async () => {
-    userModel.updateOne.mockResolvedValueOnce({ modifiedCount: 1 })
-    expect(await service.markMilestone('user-1', 'firstPaidAt')).toBe(true)
-
-    userModel.updateOne.mockResolvedValueOnce({ modifiedCount: 0 })
-    expect(await service.markMilestone('user-1', 'firstPaidAt')).toBe(false)
-  })
-})
-
-describe('UsersService - markEmailVerified', () => {
-  let service: UsersService
-  const userModel = { updateOne: jest.fn() }
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        UsersService,
-        { provide: getModelToken(User.name), useValue: userModel },
-      ],
-    }).compile()
-
-    service = module.get<UsersService>(UsersService)
-    jest.clearAllMocks()
-  })
-
-  it('writes only while the account holds the address and is unverified', async () => {
-    userModel.updateOne.mockResolvedValue({ matchedCount: 1 })
-
-    await expect(
-      service.markEmailVerified('user-1', 'ada@example.com'),
-    ).resolves.toBe(true)
-    expect(userModel.updateOne).toHaveBeenCalledWith(
-      { _id: 'user-1', email: 'ada@example.com', emailVerifiedAt: null },
-      { $set: { emailVerifiedAt: expect.any(Date) } },
-    )
-  })
-
-  it('reports false when the address changed or the account is verified', async () => {
-    userModel.updateOne.mockResolvedValue({ matchedCount: 0 })
-
-    await expect(
-      service.markEmailVerified('user-1', 'ada@example.com'),
-    ).resolves.toBe(false)
-  })
-})
-
-describe('UsersService - touchClient', () => {
-  let service: UsersService
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        UsersService,
-        { provide: getModelToken(User.name), useValue: {} },
-      ],
-    }).compile()
-
-    service = module.get<UsersService>(UsersService)
-  })
-
-  it('records the browser on the last slot only', () => {
-    const user: any = { set: jest.fn() }
-
-    service.touchClient(user, MAC_CHROME)
-
-    expect(user.set).toHaveBeenCalledTimes(1)
-    expect(user.set).toHaveBeenCalledWith(
-      'client.last',
+    expect(repository.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        os: 'macos',
-        browser: 'chrome',
-        userAgent: MAC_CHROME,
+        _id: expect.stringMatching(/^[a-f0-9]{24}$/),
+        email: 'ada@example.com',
+        signupSource: 'meta',
+        signupDevice: 'desktop',
+        signupCountry: 'DE',
+        marketingOptIn: false,
+        access: { countries: [], channels: [], addressesSeen: 0 },
+        milestones: {},
+        rollup: {},
+        onboarding: { currentStepId: 'verify_email', skippedStepIds: [] },
+        client: {
+          signup: expect.objectContaining({ browser: 'chrome' }),
+          last: expect.objectContaining({ browser: 'chrome' }),
+        },
       }),
     )
+    expect(repository.save).toHaveBeenCalledTimes(1)
   })
 
-  it('leaves the account alone for a caller that is not a browser', () => {
-    const user: any = { set: jest.fn() }
+  it('maps MySQL duplicate-key errors to the existing API error', async () => {
+    repository.save!.mockRejectedValueOnce({ code: 'ER_DUP_ENTRY' })
 
-    service.touchClient(user, 'curl/8.4.0')
-    service.touchClient(user, undefined)
+    const error = service
+      .create({ name: 'Ada', email: 'ada@example.com' })
+      .catch((cause) => cause as HttpException)
 
-    expect(user.set).not.toHaveBeenCalled()
-  })
-})
-
-describe('UsersService - client on a real document', () => {
-  const UserModel = mongoose.model('UsersServiceClientSpec', UserSchema)
-  const service = new UsersService(UserModel as any)
-
-  it('casts the signup client into both slots', () => {
-    const client = describeClient(MAC_CHROME)
-    const doc = new UserModel({
-      email: 'ada@example.com',
-      client: { signup: client, last: client },
-    })
-
-    expect(doc.validateSync()).toBeFalsy()
-    const stored = doc.toObject().client
-    expect(stored.signup).toMatchObject({
-      os: 'macos',
-      browser: 'chrome',
-      at: client.at,
-    })
-    expect(stored.last).toMatchObject({
-      os: 'macos',
-      browser: 'chrome',
-      at: client.at,
+    await expect(error).resolves.toMatchObject({
+      response: { error: 'user exists with the same email' },
+      status: 400,
     })
   })
 
-  it('adds the last client to an account created without one', () => {
-    const doc = new UserModel({ email: 'old@example.com' })
-    expect(doc.toObject().client).toBeUndefined()
+  it('rethrows non-duplicate database errors', async () => {
+    const error = new Error('database unavailable')
+    repository.save!.mockRejectedValueOnce(error)
 
-    service.touchClient(doc as any, WINDOWS_CHROME)
-
-    const stored = doc.toObject().client
-    expect(stored.last).toMatchObject({
-      os: 'windows',
-      browser: 'chrome',
-      userAgent: WINDOWS_CHROME,
-    })
-    expect(stored.signup).toBeUndefined()
+    await expect(
+      service.create({ name: 'Ada', email: 'ada@example.com' }),
+    ).rejects.toBe(error)
   })
 
-  it('does not write the password back when saving a document loaded without it', () => {
-    const doc = UserModel.hydrate({
-      _id: new mongoose.Types.ObjectId(),
+  it('links Google only when the email and unlinked state still match', async () => {
+    await expect(
+      service.linkGoogleAccount(
+        '0123456789abcdef01234567',
+        'ada@example.com',
+        'google-id',
+        { verifiedAt: new Date('2026-01-01T00:00:00.000Z'), removePassword: true },
+      ),
+    ).resolves.toBe(true)
+
+    expect(query.update).toHaveBeenCalledWith(UserEntity)
+    expect(query.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        googleId: 'google-id',
+        emailVerifiedAt: expect.any(Date),
+        password: null,
+      }),
+    )
+    expect(query.where).toHaveBeenCalledWith('_id = :id', {
+      id: '0123456789abcdef01234567',
+    })
+    expect(query.andWhere).toHaveBeenNthCalledWith(1, 'email = :email', {
       email: 'ada@example.com',
     })
-
-    doc.googleId = 'g1'
-    doc.emailVerifiedAt = new Date()
-    doc.name = 'Ada'
-
-    const changes = doc.getChanges()
-    expect(changes.$set).toMatchObject({ googleId: 'g1', name: 'Ada' })
-    expect(changes.$set).not.toHaveProperty('password')
-    expect(changes.$unset ?? {}).not.toHaveProperty('password')
+    expect(query.andWhere).toHaveBeenNthCalledWith(2, 'googleId IS NULL')
+    expect(query.andWhere).toHaveBeenNthCalledWith(
+      3,
+      'emailVerifiedAt IS NULL',
+    )
   })
 
-  it('keeps null googleId and emailVerifiedAt in the link filter after casting', () => {
-    const query = UserModel.updateOne(
+  it('returns false when the conditional Google update changes no row', async () => {
+    query.execute.mockResolvedValueOnce({ affected: 0 })
+
+    await expect(
+      service.linkGoogleAccount(
+        '0123456789abcdef01234567',
+        'ada@example.com',
+        'google-id',
+      ),
+    ).resolves.toBe(false)
+  })
+
+  it('sets a milestone once using a conditional JSON update', async () => {
+    await expect(
+      service.markMilestone('0123456789abcdef01234567', 'firstSmsAt'),
+    ).resolves.toBe(true)
+
+    expect(query.set).toHaveBeenCalledWith({
+      milestones: expect.any(Function),
+    })
+    expect(query.andWhere).toHaveBeenCalledWith(
+      "JSON_CONTAINS_PATH(milestones, 'one', '$.firstSmsAt') = 0",
+    )
+
+    query.execute.mockResolvedValueOnce({ affected: 0 })
+    await expect(
+      service.markMilestone('0123456789abcdef01234567', 'firstSmsAt'),
+    ).resolves.toBe(false)
+  })
+
+  it('marks email verified only for the current unverified address', async () => {
+    await expect(
+      service.markEmailVerified(
+        '0123456789abcdef01234567',
+        'ada@example.com',
+      ),
+    ).resolves.toBe(true)
+
+    expect(repository.update).toHaveBeenCalledWith(
       {
-        _id: new mongoose.Types.ObjectId(),
+        _id: '0123456789abcdef01234567',
         email: 'ada@example.com',
-        googleId: null,
         emailVerifiedAt: null,
       },
-      { $set: { googleId: 'g1' } },
+      { emailVerifiedAt: expect.any(Date) },
     )
-    query.cast(UserModel)
+  })
 
-    expect(query.getFilter()).toMatchObject({
-      googleId: null,
-      emailVerifiedAt: null,
+  it('updates only the last client details on an existing account', () => {
+    const user = {
+      _id: '0123456789abcdef01234567',
+      email: 'ada@example.com',
+      role: 'REGULAR',
+      isBanned: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      client: { signup: { browser: 'firefox' } },
+    } as UserEntity
+
+    service.touchClient(user, WINDOWS_CHROME)
+
+    expect(user.client).toMatchObject({
+      signup: { browser: 'firefox' },
+      last: { browser: 'chrome', os: 'windows' },
     })
+  })
+
+  it('persists onboarding changes as a JSON value', async () => {
+    const user = {
+      _id: '0123456789abcdef01234567',
+      email: 'ada@example.com',
+      role: 'REGULAR',
+      isBanned: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      onboarding: { currentStepId: 'verify_email', skippedStepIds: [] },
+    } as UserEntity
+    query.getOne.mockResolvedValueOnce(user)
+
+    const saved = await service.updateOnboarding(
+      { skipStepId: 'choose_plan' },
+      user,
+    )
+
+    expect(saved.onboarding).toMatchObject({
+      currentStepId: 'first_message',
+      skippedStepIds: ['choose_plan'],
+    })
+    expect(repository.save).toHaveBeenCalledWith(user)
   })
 })

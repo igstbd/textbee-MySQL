@@ -461,7 +461,19 @@ Then start everything:
 docker compose up -d
 ```
 
-This builds the API and web images from source and starts them with MongoDB, Redis, and an optional Mongo Express admin UI. The dashboard listens on port 3000 and the API on port 3001. Stop with `docker compose down`.
+This builds the API and web images from source and starts them with MongoDB, MySQL, Redis, and an optional Mongo Express admin UI. The dashboard listens on port 3000 and the API on port 3001. Stop with `docker compose down`.
+
+### MySQL transition status
+
+This fork is being adapted to use MySQL instead of MongoDB and Redis. The transition is in progress and is **not yet complete**:
+
+- The MySQL connection setup, TypeORM entities, and initial schema migrations are being added.
+- User account persistence and authentication flows have started moving to MySQL.
+- The first-run installer and initial administrator setup are still to come.
+- Other MongoDB-backed data and Redis queues/state still need to be migrated.
+- Firebase push notifications are intended to remain unchanged.
+
+No MongoDB data is copied or migrated. Until the remaining work is complete, the API still requires its existing MongoDB and Redis services in addition to the MySQL configuration. Configure `MYSQL_URL` in the hosting environment for the MySQL connection.
 
 ### Run without Docker
 

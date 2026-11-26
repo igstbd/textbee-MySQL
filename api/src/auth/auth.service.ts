@@ -13,7 +13,7 @@ import {
   ApiKeyTombstoneDocument,
 } from './schemas/api-key-tombstone.schema'
 import { Model, Types } from 'mongoose'
-import { User, UserDocument } from '../users/schemas/user.schema'
+import { UserEntity } from '../database/entities/user.entity'
 import { Device, DeviceDocument } from '../gateway/schemas/device.schema'
 import { API_KEY_DEVICE_WINDOW_MS } from '../gateway/api-key-usage'
 import axios from 'axios'
@@ -60,8 +60,8 @@ export function canUseLegacyKeyLookup(apiKeyString: string): boolean {
 }
 
 // For register and login, which hold the hash in memory before responding.
-export const withoutPassword = (user: UserDocument) => {
-  const { password, ...safe } = user.toObject()
+export const withoutPassword = (user: UserEntity) => {
+  const { password, ...safe } = user
   return safe
 }
 
@@ -130,7 +130,7 @@ export class AuthService {
 
     user.lastLoginAt = new Date()
     this.usersService.touchClient(user, requestContext?.userAgent)
-    await user.save()
+    await this.usersService.save(user)
 
     const payload = { email: user.email, sub: user._id }
     return {
@@ -205,13 +205,14 @@ export class AuthService {
       picture,
     }
 
-    let result: { user: UserDocument; isNewUser: boolean } | null
+    let result: { user: UserEntity; isNewUser: boolean } | null
     try {
       result = await this.findOrCreateGoogleUser(profile, signupContext)
     } catch (e) {
       // A concurrent first sign-in created or linked the account first.
       const isDuplicate =
         e?.code === 11000 ||
+        e?.code === 'ER_DUP_ENTRY' ||
         (e instanceof HttpException &&
           e.getStatus() === HttpStatus.BAD_REQUEST &&
           (e.getResponse() as { error?: unknown })?.error ===
@@ -241,7 +242,7 @@ export class AuthService {
   private async findOrCreateGoogleUser(
     profile: { googleId: string; email: string; name: string; picture: string },
     signupContext?: RequestContext & { attribution?: unknown },
-  ): Promise<{ user: UserDocument; isNewUser: boolean } | null> {
+  ): Promise<{ user: UserEntity; isNewUser: boolean } | null> {
     const { googleId, email, name, picture } = profile
     let isNewUser = false
     const linked = await this.usersService.find(
@@ -311,10 +312,8 @@ export class AuthService {
 
         // Already written by the link, so the save below does not send them.
         user.googleId = googleId
-        user.unmarkModified('googleId')
         if (unverified) {
           user.emailVerifiedAt = now
-          user.unmarkModified('emailVerifiedAt')
         }
       }
     }
@@ -331,7 +330,7 @@ export class AuthService {
     if (!isNewUser) {
       this.usersService.touchClient(user, signupContext?.userAgent)
     }
-    await user.save()
+    await this.usersService.save(user)
 
     return { user, isNewUser }
   }
@@ -372,7 +371,7 @@ export class AuthService {
     })
 
     user.lastLoginAt = new Date()
-    await user.save()
+    await this.usersService.save(user)
 
     this.analyticsService.userRegistered(user as any, requestContext)
 
@@ -514,7 +513,7 @@ export class AuthService {
 
     const hashedPassword = await bcrypt.hash(newPassword, 10)
     user.password = hashedPassword
-    await user.save()
+    await this.usersService.save(user)
 
     passwordReset.expiresAt = new Date(Date.now())
     await passwordReset.save()
@@ -530,14 +529,14 @@ export class AuthService {
 
   async updateProfile(
     input: { name: string; phone: string },
-    user: UserDocument,
+    user: UserEntity,
   ) {
     return this.usersService.updateProfile(input, user)
   }
 
   async changePassword(
     input: { oldPassword: string; newPassword: string },
-    user: UserDocument,
+    user: UserEntity,
   ) {
     const userToUpdate = await this.usersService.findOneWithPassword({
       _id: user._id,
@@ -560,17 +559,17 @@ export class AuthService {
 
     const hashedPassword = await bcrypt.hash(input.newPassword, 10)
     userToUpdate.password = hashedPassword
-    await userToUpdate.save()
+    await this.usersService.save(userToUpdate)
   }
 
-  async sendEmailVerificationEmail(user: UserDocument) {
+  async sendEmailVerificationEmail(user: UserEntity) {
     await this.sendVerificationLink(user, user.email)
     return { message: 'Email verification email sent' }
   }
 
   /** Mails a T1 link bound to `email`, within the per-address and per-user limits. */
   async sendVerificationLink(
-    user: Pick<UserDocument, '_id' | 'email'>,
+    user: { _id?: Types.ObjectId | string; email: string },
     email: string,
   ): Promise<TemplatedResult> {
     const recent = {
@@ -612,7 +611,7 @@ export class AuthService {
 
   /** Stores a new hashed verification code for `email` and returns its link. */
   async mintEmailVerificationLink(
-    user: Pick<UserDocument, '_id'>,
+    user: { _id?: Types.ObjectId | string },
     email: string,
     {
       lifetimeMs = 20 * 60 * 1000,
@@ -634,7 +633,7 @@ export class AuthService {
   }
 
   async verifyEmail({ userId, verificationCode }) {
-    const user: UserDocument = await this.usersService.findOne({ _id: userId })
+    const user = await this.usersService.findOne({ _id: userId })
     if (!user) {
       throw new HttpException({ error: 'User not found' }, HttpStatus.NOT_FOUND)
     }
@@ -699,7 +698,7 @@ export class AuthService {
     return `${API_KEY_PREFIX}${body}`
   }
 
-  async generateApiKey(currentUser: User) {
+  async generateApiKey(currentUser: UserEntity) {
     const apiKey = this.generateApiKeyString()
     const hashedApiKey = await bcrypt.hash(apiKey, 10)
 
@@ -766,7 +765,10 @@ export class AuthService {
     return legacyApiKey
   }
 
-  async getUserApiKeys(currentUser: User, statusParam?: string) {
+  async getUserApiKeys(
+    currentUser: { _id?: Types.ObjectId | string },
+    statusParam?: string,
+  ) {
     const normalized =
       statusParam === undefined || statusParam === '' ? 'active' : statusParam
     if (!['active', 'revoked', 'all'].includes(normalized)) {
@@ -799,7 +801,10 @@ export class AuthService {
   }
 
   // Each active key also lists the devices that use it and reported in the last 7 days
-  async getUserApiKeysWithDevices(currentUser: User, statusParam?: string) {
+  async getUserApiKeysWithDevices(
+    currentUser: { _id?: Types.ObjectId | string },
+    statusParam?: string,
+  ) {
     const apiKeys = await this.getUserApiKeys(currentUser, statusParam)
     const activeKeyIds = apiKeys
       .filter((apiKey) => !apiKey.revokedAt)

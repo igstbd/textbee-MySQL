@@ -12,6 +12,8 @@ import { UsersController } from './users.controller'
 import { UsersService } from './users.service'
 import { UserRollupService } from './user-rollup.service'
 import { UserRollupTask } from './tasks/user-rollup.task'
+import { TypeOrmModule } from '@nestjs/typeorm'
+import { UserEntity } from '../database/entities/user.entity'
 
 @Module({
   imports: [
@@ -28,6 +30,7 @@ import { UserRollupTask } from './tasks/user-rollup.task'
       { name: SMS.name, schema: SMSSchema },
       { name: Subscription.name, schema: SubscriptionSchema },
     ]),
+    TypeOrmModule.forFeature([UserEntity]),
   ],
   controllers: [UsersController],
   providers: [UsersService, UserRollupService, UserRollupTask],

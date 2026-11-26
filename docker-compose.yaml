@@ -22,6 +22,29 @@ services:
       retries: 3
       start_period: 20s
 
+  # MySQL target for the database migration
+  textbee-mysql:
+    container_name: textbee-mysql
+    image: mysql:8.4
+    restart: always
+    environment:
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-textbee}
+      - MYSQL_USER=${MYSQL_USER:-textbee}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:-textbee_password}
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-root_password}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    networks:
+      - textbee-network
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
   # MongoDB Express (optional admin UI)
   mongo-express:
     container_name: textbee-mongo-express
@@ -54,9 +77,12 @@ services:
     environment:
       - PORT=${PORT:-3001}
       - REDIS_URL=${REDIS_URL:-redis://textbee-redis:6379}
+      - MYSQL_URL=${MYSQL_URL:-mysql://textbee:textbee_password@textbee-mysql:3306/textbee}
 
     depends_on:
       textbee-db:
+        condition: service_healthy
+      textbee-mysql:
         condition: service_healthy
     networks:
       - textbee-network
@@ -107,4 +133,5 @@ networks:
 
 volumes:
   mongodb_data:
+  mysql_data:
   redis_data: 
