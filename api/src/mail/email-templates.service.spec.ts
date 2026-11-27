@@ -4,11 +4,14 @@ import {
   EmailTemplatesService,
 } from './email-templates.service'
 
-const T3_VARS = { firstName: 'Ada', year: '2026', unsubscribeUrl: 'https://x.test/u' }
+const T3_VARS = {
+  firstName: 'Ada',
+  year: '2026',
+  unsubscribeUrl: 'https://x.test/u',
+}
 
 const build = (rows: any[] = []) => {
-  const lean = jest.fn().mockResolvedValue(rows)
-  const model: any = { find: jest.fn(() => ({ lean })) }
+  const model: any = { find: jest.fn().mockResolvedValue(rows) }
   const service = new EmailTemplatesService(model)
   const warn = jest
     .spyOn((service as any).logger, 'warn')
@@ -26,7 +29,9 @@ describe('EmailTemplatesService', () => {
     expect(r.version).toBe(0)
     expect(r.document.subject).toBe('Your textbee password was changed')
     expect(r.document.text).toContain('Hi Ada,')
-    expect(r.document.text).toContain('This is a notice about your textbee account.')
+    expect(r.document.text).toContain(
+      'This is a notice about your textbee account.',
+    )
   })
 
   it('uses override fields that are present and keeps the rest', async () => {
@@ -38,7 +43,9 @@ describe('EmailTemplatesService', () => {
 
     expect(r.version).toBe(4)
     expect(r.document.subject).toBe('Password updated, Ada')
-    expect(r.document.text).toContain('The password on your textbee account was changed.')
+    expect(r.document.text).toContain(
+      'The password on your textbee account was changed.',
+    )
   })
 
   it('falls back to the default when an override uses an unknown placeholder', async () => {
@@ -60,12 +67,13 @@ describe('EmailTemplatesService', () => {
       { key: 'T2', body: 'Code {{otp}} for {{resetUrl}}', version: 3 },
     ])
 
-    const r = await service.render('T2', {
-      ...T3_VARS,
-      linkTtl: '20 minutes',
-      resetUrl: 'https://app.test/r',
-      otp: null,
-    })
+    const r = await service
+      .render('T2', {
+        ...T3_VARS,
+        linkTtl: '20 minutes',
+        resetUrl: 'https://app.test/r',
+        otp: null,
+      })
       .catch((e) => e)
 
     // The default needs the same value, so the error surfaces after the fallback.
@@ -75,7 +83,11 @@ describe('EmailTemplatesService', () => {
 
   it('uses the default copy when only the override needs the missing value', async () => {
     const { service, warn } = build([
-      { key: 'U5', body: 'Batch of {{attempted}} over {{bulkLimit}}.', version: 3 },
+      {
+        key: 'U5',
+        body: 'Batch of {{attempted}} over {{bulkLimit}}.',
+        version: 3,
+      },
     ])
 
     const r = await service.render('U5', {
@@ -91,7 +103,9 @@ describe('EmailTemplatesService', () => {
 
     expect(r.version).toBe(0)
     expect(r.document.text).toContain('1 message left today')
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('missing bulkLimit'))
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('missing bulkLimit'),
+    )
   })
 
   it('does not treat a usage bar override as an unknown placeholder', async () => {
@@ -112,44 +126,60 @@ describe('EmailTemplatesService', () => {
       expect.stringContaining('email_template_override_failed'),
     )
     expect(r.version).toBe(5)
-    expect(r.document.text).toContain('Messages in the last 30 days: 241 of 300')
+    expect(r.document.text).toContain(
+      'Messages in the last 30 days: 241 of 300',
+    )
   })
 
   it('skips rendering a disabled template', async () => {
     const { service } = build([{ key: 'V2', enabled: false, version: 2 }])
 
-    const r = await service.render('V2', { linkTtl: '24 hours', verificationUrl: 'u' })
+    const r = await service.render('V2', {
+      linkTtl: '24 hours',
+      verificationUrl: 'u',
+    })
 
     expect(r.enabled).toBe(false)
     expect(r.document).toBeUndefined()
   })
 
-  it.each(['T1', 'T2', 'T3'])('keeps %s on when a row disables it, with a warning', async (key) => {
-    const { service, warn } = build([{ key, enabled: false, version: 2 }])
-    const vars = {
-      ...T3_VARS,
-      linkTtl: '20 minutes',
-      verificationUrl: 'https://app.test/v',
-      resetUrl: 'https://app.test/r',
-      otp: '123456',
-    }
+  it.each(['T1', 'T2', 'T3'])(
+    'keeps %s on when a row disables it, with a warning',
+    async (key) => {
+      const { service, warn } = build([{ key, enabled: false, version: 2 }])
+      const vars = {
+        ...T3_VARS,
+        linkTtl: '20 minutes',
+        verificationUrl: 'https://app.test/v',
+        resetUrl: 'https://app.test/r',
+        otp: '123456',
+      }
 
-    const r = await service.render(key, vars)
+      const r = await service.render(key, vars)
 
-    expect(r.enabled).toBe(true)
-    expect(r.document.subject).toBeTruthy()
-    expect(warn).toHaveBeenCalledWith(`email_template_disable_ignored key=${key}`)
-  })
+      expect(r.enabled).toBe(true)
+      expect(r.document.subject).toBeTruthy()
+      expect(warn).toHaveBeenCalledWith(
+        `email_template_disable_ignored key=${key}`,
+      )
+    },
+  )
 
   it('applies a footer override and ignores one with a foreign placeholder', async () => {
-    const good = build([{ key: 'footer_notice', body: 'Footer {{year}}', version: 2 }])
+    const good = build([
+      { key: 'footer_notice', body: 'Footer {{year}}', version: 2 },
+    ])
     expect((await good.service.render('T3', T3_VARS)).document.text).toContain(
       'Footer 2026',
     )
 
-    const bad = build([{ key: 'footer_notice', body: 'Footer {{firstName}}', version: 2 }])
+    const bad = build([
+      { key: 'footer_notice', body: 'Footer {{firstName}}', version: 2 },
+    ])
     const r = await bad.service.render('T3', T3_VARS)
-    expect(r.document.text).toContain('This is a notice about your textbee account.')
+    expect(r.document.text).toContain(
+      'This is a notice about your textbee account.',
+    )
     expect(bad.warn).toHaveBeenCalled()
   })
 
@@ -208,23 +238,38 @@ describe('EmailTemplatesService', () => {
 
     expect(r.version).toBe(0)
     expect(r.document.text).toContain('Base body')
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('edit placeholder nickname'))
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('edit placeholder nickname'),
+    )
   })
 
   it('uses the bundled copy when the base copy does not render', async () => {
     const { service, warn } = build([
-      { key: 'T3', baseSubject: 'S', basePreheader: '', baseBody: 'Hi {{nickname}}', version: 0 },
+      {
+        key: 'T3',
+        baseSubject: 'S',
+        basePreheader: '',
+        baseBody: 'Hi {{nickname}}',
+        version: 0,
+      },
     ])
 
     const r = await service.render('T3', T3_VARS)
 
     expect(r.document.subject).toBe('Your textbee password was changed')
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('base placeholder nickname'))
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('base placeholder nickname'),
+    )
   })
 
   it('prefers a footer edit over the base footer', async () => {
     const { service } = build([
-      { key: 'footer_notice', body: 'Edited footer', baseBody: 'Base footer', version: 2 },
+      {
+        key: 'footer_notice',
+        body: 'Edited footer',
+        baseBody: 'Base footer',
+        version: 2,
+      },
     ])
 
     const r = await service.render('T3', T3_VARS)
@@ -242,7 +287,11 @@ describe('EmailTemplatesService', () => {
     await service.render('T3', T3_VARS)
 
     expect(r.document.subject).toBe('Your textbee password was changed')
-    expect(warn.mock.calls.filter(([m]) => m === 'email_template_base_missing key=T3')).toHaveLength(1)
+    expect(
+      warn.mock.calls.filter(
+        ([m]) => m === 'email_template_base_missing key=T3',
+      ),
+    ).toHaveLength(1)
   })
 
   it('reads the overrides once per cache window', async () => {
@@ -258,7 +307,11 @@ describe('EmailTemplatesService', () => {
     const { service } = build()
     return Promise.all(
       EMAIL_DEFAULTS.templates.map(async (t) => {
-        const r = await service.render(t.key, { ...t.variables, year: '2026', unsubscribeUrl: 'u' })
+        const r = await service.render(t.key, {
+          ...t.variables,
+          year: '2026',
+          unsubscribeUrl: 'u',
+        })
         const out = `${r.document.subject}${r.document.text}${r.document.html}`
         expect([t.key, /{{|undefined|NaN/.test(out)]).toEqual([t.key, false])
         const used = placeholders(`${t.subject}${t.preheader}${t.body}`)

@@ -25,7 +25,10 @@ describe('SmsQueueProcessor push ownership', () => {
     data: { smsData: JSON.stringify({ smsId }) },
   })
   const job = (...smsIds: string[]) =>
-    ({ id: 1, data: { deviceId, smsBatchId, fcmMessages: smsIds.map(fcmMessage) } }) as any
+    ({
+      id: 1,
+      data: { deviceId, smsBatchId, fcmMessages: smsIds.map(fcmMessage) },
+    }) as any
 
   const smsModel = {
     updateMany: jest.fn(),
@@ -44,7 +47,10 @@ describe('SmsQueueProcessor push ownership', () => {
   const ok = (count: number) => ({
     successCount: count,
     failureCount: 0,
-    responses: Array.from({ length: count }, (_, i) => ({ success: true, messageId: `fcm-${i}` })),
+    responses: Array.from({ length: count }, (_, i) => ({
+      success: true,
+      messageId: `fcm-${i}`,
+    })),
   })
   const rejectedBy = (code: string) => ({
     successCount: 0,
@@ -70,9 +76,13 @@ describe('SmsQueueProcessor push ownership', () => {
     }
 
     deviceModel.findById.mockReturnValue({
-      populate: () => ({ exec: jest.fn().mockImplementation(async () => device) }),
+      populate: () => ({
+        exec: jest.fn().mockImplementation(async () => device),
+      }),
     })
-    deviceModel.findByIdAndUpdate.mockReturnValue({ exec: jest.fn().mockResolvedValue(true) })
+    deviceModel.findByIdAndUpdate.mockReturnValue({
+      exec: jest.fn().mockResolvedValue(true),
+    })
     deviceModel.updateOne.mockResolvedValue({ modifiedCount: 1 })
     batchStatus.refresh.mockResolvedValue(undefined)
     usersService.markMilestone.mockResolvedValue(false)
@@ -84,8 +94,17 @@ describe('SmsQueueProcessor push ownership', () => {
         const minStamp = filter['metadata.appVersionCode']?.$gte
         for (const id of filter._id.$in) {
           const row = rows[id]
-          if (!row || !filter.status.$in.includes(row.status) || row.metadata.pushJob) continue
-          if (minStamp !== undefined && !(row.metadata.appVersionCode >= minStamp)) continue
+          if (
+            !row ||
+            !filter.status.$in.includes(row.status) ||
+            row.metadata.pushJob
+          )
+            continue
+          if (
+            minStamp !== undefined &&
+            !(row.metadata.appVersionCode >= minStamp)
+          )
+            continue
           for (const [key, value] of Object.entries<any>(update.$set)) {
             row.metadata[key.replace('metadata.', '')] = value
           }
@@ -97,7 +116,10 @@ describe('SmsQueueProcessor push ownership', () => {
       const token = filter['metadata.pushJob']
       const result = token
         ? Object.entries(rows)
-            .filter(([id, row]) => filter._id.$in.includes(id) && row.metadata.pushJob === token)
+            .filter(
+              ([id, row]) =>
+                filter._id.$in.includes(id) && row.metadata.pushJob === token,
+            )
             .map(([id, row]) => ({ _id: id, metadata: row.metadata }))
         : []
       const query: any = Promise.resolve(result)
@@ -111,6 +133,7 @@ describe('SmsQueueProcessor push ownership', () => {
       webhookService as any,
       usersService as any,
       batchStatus as any,
+      { registerHandler: jest.fn() } as any,
     )
     sendEach = jest.spyOn(firebaseAdmin.messaging(), 'sendEach')
   })
@@ -149,15 +172,21 @@ describe('SmsQueueProcessor push ownership', () => {
 
       await processor.handleSendSms(job('sms-1', 'sms-2'))
 
-      expect(pushed().map((message) => JSON.parse(message.data.smsData).smsId)).toEqual(['sms-2'])
+      expect(
+        pushed().map((message) => JSON.parse(message.data.smsData).smsId),
+      ).toEqual(['sms-2'])
     },
   )
 
   it('does not mark a row it did not take as failed when the push throws', async () => {
     rows['sms-1'].status = 'sent'
-    sendEach.mockRejectedValue(Object.assign(new Error('boom'), { code: 'app/network-error' }))
+    sendEach.mockRejectedValue(
+      Object.assign(new Error('boom'), { code: 'app/network-error' }),
+    )
 
-    await expect(processor.handleSendSms(job('sms-1', 'sms-2'))).rejects.toThrow('boom')
+    await expect(
+      processor.handleSendSms(job('sms-1', 'sms-2')),
+    ).rejects.toThrow('boom')
 
     const [failedFilter] = updatesFor('status')[0]
     expect(failedFilter._id.$in).toEqual(['sms-2'])
@@ -214,7 +243,9 @@ describe('SmsQueueProcessor push ownership', () => {
       await expect(processor.handleSendSms(job('sms-1'))).rejects.toThrow()
 
       const statusWrites = updatesFor('status')
-      expect(statusWrites.every(([filter]) => filter._id.$in.length === 0)).toBe(true)
+      expect(
+        statusWrites.every(([filter]) => filter._id.$in.length === 0),
+      ).toBe(true)
       expect(webhookService.deliverNotification).not.toHaveBeenCalled()
     })
   })
@@ -222,7 +253,9 @@ describe('SmsQueueProcessor push ownership', () => {
   describe('a rejected push', () => {
     it('stays claimable for a build that can claim, with no failed status', async () => {
       process.env.RECOVERY_POLL_ENABLED = 'true'
-      sendEach.mockResolvedValue(rejectedBy('messaging/registration-token-not-registered') as any)
+      sendEach.mockResolvedValue(
+        rejectedBy('messaging/registration-token-not-registered') as any,
+      )
 
       await processor.handleSendSms(job('sms-1'))
 
@@ -232,7 +265,9 @@ describe('SmsQueueProcessor push ownership', () => {
       expect(held.filter['metadata.appVersionCode']).toEqual({ $gte: 20 })
       // A row a claim took while the push was in flight is left to the claim
       expect(held.filter.status).toEqual({ $in: ['pending', 'unknown'] })
-      expect(held.filter['metadata.pushJob']).toBe(rows['sms-1'].metadata.pushJob)
+      expect(held.filter['metadata.pushJob']).toBe(
+        rows['sms-1'].metadata.pushJob,
+      )
       expect(failed.filter.status).toEqual({ $in: ['pending', 'unknown'] })
       const heldUpdate = readPipelineUpdate(held.update)
       expect(heldUpdate.set['metadata.claimableAt']).toBeInstanceOf(Date)
@@ -254,12 +289,20 @@ describe('SmsQueueProcessor push ownership', () => {
 
     it.each([
       ['an older build', () => (device.appVersionInfo.versionCode = 18)],
-      ['a device with recovery off', () => (process.env.RECOVERY_POLL_ENABLED = 'false')],
-      ['a device silent for over a day', () => (device.lastHeartbeat = new Date(Date.now() - 25 * 3600 * 1000))],
+      [
+        'a device with recovery off',
+        () => (process.env.RECOVERY_POLL_ENABLED = 'false'),
+      ],
+      [
+        'a device silent for over a day',
+        () => (device.lastHeartbeat = new Date(Date.now() - 25 * 3600 * 1000)),
+      ],
     ])('fails at once for %s, as before', async (_name, arrange) => {
       process.env.RECOVERY_POLL_ENABLED = 'true'
       arrange()
-      sendEach.mockResolvedValue(rejectedBy('messaging/registration-token-not-registered') as any)
+      sendEach.mockResolvedValue(
+        rejectedBy('messaging/registration-token-not-registered') as any,
+      )
 
       await processor.handleSendSms(job('sms-1'))
 
@@ -270,7 +313,9 @@ describe('SmsQueueProcessor push ownership', () => {
         'metadata.pushJob': rows['sms-1'].metadata.pushJob,
         status: { $in: ['pending', 'unknown'] },
       })
-      expect(readPipelineUpdate(writes[0].updateOne.update).set.status).toBe('failed')
+      expect(readPipelineUpdate(writes[0].updateOne.update).set.status).toBe(
+        'failed',
+      )
     })
 
     it('fails at once when the error does not prove a rejection', async () => {
@@ -281,13 +326,17 @@ describe('SmsQueueProcessor push ownership', () => {
 
       const writes = smsModel.bulkWrite.mock.calls[0][0]
       expect(writes).toHaveLength(1)
-      expect(readPipelineUpdate(writes[0].updateOne.update).set.status).toBe('failed')
+      expect(readPipelineUpdate(writes[0].updateOne.update).set.status).toBe(
+        'failed',
+      )
     })
 
     it('marks nothing when the rows could not be taken', async () => {
       smsModel.updateMany.mockRejectedValueOnce(new Error('db down'))
 
-      await expect(processor.handleSendSms(job('sms-1'))).rejects.toThrow('db down')
+      await expect(processor.handleSendSms(job('sms-1'))).rejects.toThrow(
+        'db down',
+      )
 
       expect(sendEach).not.toHaveBeenCalled()
       expect(updatesFor('status')).toHaveLength(0)
@@ -311,15 +360,21 @@ describe('SmsQueueProcessor push ownership', () => {
     it('holds every row of a rejected call for a build that can claim', async () => {
       process.env.RECOVERY_POLL_ENABLED = 'true'
       sendEach.mockRejectedValue(
-        Object.assign(new Error('bad credential'), { code: 'app/invalid-credential' }),
+        Object.assign(new Error('bad credential'), {
+          code: 'app/invalid-credential',
+        }),
       )
 
-      await expect(processor.handleSendSms(job('sms-1', 'sms-2'))).rejects.toThrow()
+      await expect(
+        processor.handleSendSms(job('sms-1', 'sms-2')),
+      ).rejects.toThrow()
 
       const [[heldFilter, heldUpdate]] = updatesFor('metadata.claimableAt')
       expect(heldFilter._id.$in).toEqual(['sms-1', 'sms-2'])
       expect(heldFilter.status).toEqual({ $in: ['pending', 'unknown'] })
-      expect(heldFilter['metadata.pushJob']).toBe(rows['sms-1'].metadata.pushJob)
+      expect(heldFilter['metadata.pushJob']).toBe(
+        rows['sms-1'].metadata.pushJob,
+      )
       expect(heldFilter['metadata.appVersionCode']).toEqual({ $gte: 20 })
       expect(readPipelineUpdate(heldUpdate).set.status).toBeUndefined()
       const [[failedFilter]] = updatesFor('status')

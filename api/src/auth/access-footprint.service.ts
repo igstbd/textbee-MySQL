@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model } from 'mongoose'
-import { User, UserDocument } from '../users/schemas/user.schema'
+import { InjectRepository } from '@nestjs/typeorm'
+import { randomBytes } from 'node:crypto'
+import { DataSource, Repository } from 'typeorm'
+import { AccessFootprintEntity } from '../database/entities/access-footprint.entity'
 import {
   ClientLocation,
   canonicalAddress,
@@ -13,10 +14,6 @@ import {
   classifyChannel,
   classifyClient,
 } from './access-footprint'
-import {
-  AccessFootprint,
-  AccessFootprintDocument,
-} from './schemas/access-footprint.schema'
 
 // An origin already recorded is not written again for this long. The row's
 // lastSeenAt is therefore accurate to within the window, which is all a report
@@ -64,9 +61,9 @@ export class AccessFootprintService {
   )
 
   constructor(
-    @InjectModel(AccessFootprint.name)
-    private footprintModel: Model<AccessFootprintDocument>,
-    @InjectModel(User.name) private userModel: Model<UserDocument>,
+    @InjectRepository(AccessFootprintEntity)
+    private footprintRepository: Repository<AccessFootprintEntity>,
+    private readonly dataSource: DataSource,
   ) {}
 
   // Read at call time, so unsetting it and restarting is enough to stop.
@@ -137,50 +134,73 @@ export class AccessFootprintService {
     apiKeyId,
     addressesSeen,
   }: {
-    userId: any
+    userId: string
     channel: AccessChannel
     ip: string
     country?: string
     location?: ClientLocation
     client?: string
-    apiKeyId?: any
+    apiKeyId?: string
     addressesSeen: number
   }): Promise<void> {
     const now = new Date()
+    let footprint = await this.footprintRepository.findOneBy({
+      user: String(userId),
+      channel,
+      ip,
+    })
     const atCeiling =
       addressesSeen >= MAX_ORIGINS_PER_CHANNEL &&
       (await this.channelCount(userId, channel)) >= MAX_ORIGINS_PER_CHANNEL
+    if (!footprint && atCeiling) return
+
+    let added = !footprint
+    const placeFields: Record<string, string | number | null> = {}
 
     // Written as a set, so a newer reading never keeps an older city.
-    const placeSet: Record<string, string | number> = {}
-    const placeUnset: Record<string, ''> = {}
     if (Object.keys(location).length) {
       for (const field of FOOTPRINT_PLACE_FIELDS) {
         const value = location[field]
-        if (value !== undefined) placeSet[field] = value
-        else placeUnset[field] = ''
+        placeFields[field] = value ?? null
       }
     }
 
-    const result = await this.footprintModel.updateOne(
-      { user: userId, channel, ip },
-      {
-        $setOnInsert: { firstSeenAt: now },
-        $set: {
-          lastSeenAt: now,
-          ...(country && { country }),
-          ...placeSet,
-          ...(client && { client }),
-          ...(apiKeyId && { apiKey: apiKeyId }),
-        },
-        ...(Object.keys(placeUnset).length && { $unset: placeUnset }),
-      },
-      // At the ceiling a known origin still refreshes; a new one is not added.
-      { upsert: !atCeiling },
-    )
+    footprint ??= this.footprintRepository.create({
+      _id: randomBytes(12).toString('hex'),
+      user: String(userId),
+      channel,
+      ip,
+      firstSeenAt: now,
+    })
+    Object.assign(footprint, {
+      lastSeenAt: now,
+      ...(country && { country }),
+      ...placeFields,
+      ...(client && { client }),
+      ...(apiKeyId && { apiKey: String(apiKeyId) }),
+    })
+    try {
+      await this.footprintRepository.save(footprint)
+    } catch (error) {
+      // Another request may have inserted this exact origin after our read.
+      if (error?.code !== 'ER_DUP_ENTRY') throw error
+      added = false
+      footprint = await this.footprintRepository.findOneBy({
+        user: String(userId),
+        channel,
+        ip,
+      })
+      if (!footprint) throw error
+      Object.assign(footprint, {
+        lastSeenAt: now,
+        ...(country && { country }),
+        ...placeFields,
+        ...(client && { client }),
+        ...(apiKeyId && { apiKey: String(apiKeyId) }),
+      })
+      await this.footprintRepository.save(footprint)
+    }
 
-    const added = result.upsertedCount > 0
-    if (!added && !result.matchedCount) return
     if (added) this.counts.forget(`${userId}|${channel}`)
 
     // Runs on a refresh too, not only on an insert. An address can be placed
@@ -192,40 +212,41 @@ export class AccessFootprintService {
     // after the row was written the counter runs low, which is the safe
     // direction: it is a pre-check before an exact count, so a low value
     // means the ceiling is checked properly rather than applied early.
-    await this.userModel.updateOne(
-      { _id: userId },
-      {
-        ...(added && { $inc: { 'access.addressesSeen': 1 } }),
-        $addToSet: {
-          'access.channels': channel,
-          ...(country && { 'access.countries': country }),
-        },
-        $set: {
-          'access.updatedAt': now,
-          ...(channel === 'web' &&
-            (country || location.city || location.timezone) && {
-              'access.lastLocation': {
-                ...(country && { country }),
-                ...location,
-                at: now,
-              },
-            }),
-        },
-      },
+    const append = (path: string) =>
+      `IF(JSON_CONTAINS(COALESCE(JSON_EXTRACT(access, '${path}'), JSON_ARRAY()), CAST(? AS JSON)), COALESCE(JSON_EXTRACT(access, '${path}'), JSON_ARRAY()), JSON_ARRAY_APPEND(COALESCE(JSON_EXTRACT(access, '${path}'), JSON_ARRAY()), '$', CAST(? AS JSON)))`
+    const assignments = [
+      `access = JSON_SET(COALESCE(access, JSON_OBJECT()), '$.addressesSeen', COALESCE(JSON_EXTRACT(access, '$.addressesSeen'), 0) + ?, '$.updatedAt', CAST(? AS JSON), '$.channels', ${append('$.channels')}${country ? `, '$.countries', ${append('$.countries')}` : ''}${channel === 'web' && (country || location.city || location.timezone) ? `, '$.lastLocation', CAST(? AS JSON)` : ''})`,
+    ]
+    const values: unknown[] = [
+      added ? 1 : 0,
+      JSON.stringify(now.toISOString()),
+      JSON.stringify(channel),
+      JSON.stringify(channel),
+    ]
+    if (country) values.push(JSON.stringify(country), JSON.stringify(country))
+    if (channel === 'web' && (country || location.city || location.timezone)) {
+      values.push(
+        JSON.stringify({ ...(country && { country }), ...location, at: now }),
+      )
+    }
+    values.push(String(userId))
+    await this.dataSource.query(
+      `UPDATE users SET ${assignments.join(', ')} WHERE id = ?`,
+      values,
     )
   }
 
   /** Counted from the collection, not from the summary, which never shrinks. */
   private async channelCount(
-    userId: any,
+    userId: string,
     channel: AccessChannel,
   ): Promise<number> {
     const key = `${userId}|${channel}`
     const cached = this.counts.get(key)
     if (cached !== undefined) return cached
 
-    const count = await this.footprintModel.countDocuments({
-      user: userId,
+    const count = await this.footprintRepository.countBy({
+      user: String(userId),
       channel,
     })
     this.counts.remember(key, count)

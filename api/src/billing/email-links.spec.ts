@@ -13,15 +13,25 @@ describe('BillingService - signed email links', () => {
     plan = null as any,
     promotion = null as any,
   } = {}) => {
-    const subscriptionModel = { findOne: jest.fn().mockResolvedValue(subscription) }
-    const checkoutSessionModel = { findOne: jest.fn().mockResolvedValue(session) }
+    const subscriptionRepository = {
+      findOneBy: jest.fn().mockResolvedValue(subscription),
+      createQueryBuilder: jest.fn(() => {
+        const query = {
+          where: jest.fn(() => query),
+          andWhere: jest.fn(() => query),
+          getOne: jest.fn().mockResolvedValue(subscription),
+        }
+        return query
+      }),
+    }
+    const checkoutSessionRepository = { findOneBy: jest.fn().mockResolvedValue(session) }
     const service = new BillingService(
-      { findOne: jest.fn().mockResolvedValue(plan) } as any,
-      subscriptionModel as any,
+      { findOneBy: jest.fn().mockResolvedValue(plan) } as any,
+      subscriptionRepository as any,
       {} as any,
       {} as any,
+      checkoutSessionRepository as any,
       {} as any,
-      checkoutSessionModel as any,
       {} as any,
       {} as any,
       {} as any,
@@ -32,7 +42,7 @@ describe('BillingService - signed email links', () => {
       customer_portal_url: 'https://polar.test/portal/abc',
     })
     ;(service as any).polarApi = { customerSessions: { create } }
-    return { service, subscriptionModel, checkoutSessionModel, create }
+    return { service, subscriptionRepository, checkoutSessionRepository, create }
   }
 
   beforeEach(() => {
@@ -49,16 +59,14 @@ describe('BillingService - signed email links', () => {
     const token = (exp = nowS() + 3600) => signLink(secret, 'card', 'sub_1', exp)
 
     it('opens the customer portal for a valid link', async () => {
-      const { service, subscriptionModel, create } = build({
+      const { service, subscriptionRepository, create } = build({
         subscription: { polarCustomerId: 'cus_1' },
       })
 
       await expect(service.cardUpdateRedirect(token())).resolves.toBe(
         'https://polar.test/portal/abc',
       )
-      expect(subscriptionModel.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({ polarSubscriptionId: 'sub_1' }),
-      )
+      expect(subscriptionRepository.createQueryBuilder).toHaveBeenCalledWith('subscription')
       expect(create).toHaveBeenCalledWith({ customer_id: 'cus_1', return_url: BILLING })
     })
 
@@ -83,10 +91,10 @@ describe('BillingService - signed email links', () => {
 
     it('does nothing without a secret', async () => {
       delete process.env.EMAIL_LINK_SECRET
-      const { service, subscriptionModel } = build()
+      const { service, subscriptionRepository } = build()
 
       await expect(service.cardUpdateRedirect(token())).resolves.toBe(BILLING)
-      expect(subscriptionModel.findOne).not.toHaveBeenCalled()
+      expect(subscriptionRepository.createQueryBuilder).not.toHaveBeenCalled()
     })
   })
 
@@ -102,10 +110,10 @@ describe('BillingService - signed email links', () => {
     }
 
     it('returns to the open checkout', async () => {
-      const { service, checkoutSessionModel } = build({ session: open })
+      const { service, checkoutSessionRepository } = build({ session: open })
 
       await expect(service.checkoutResumeRedirect(token())).resolves.toBe(open.checkoutUrl)
-      expect(checkoutSessionModel.findOne).toHaveBeenCalledWith({ checkoutSessionId: 'co_1' })
+      expect(checkoutSessionRepository.findOneBy).toHaveBeenCalledWith({ checkoutSessionId: 'co_1' })
     })
 
     it.each([
@@ -141,13 +149,13 @@ describe('BillingService - signed email links', () => {
         ['expired', { expiresAt: new Date(Date.now() - 1000) }],
       ])('starts a new checkout when the session was %s during the discount check', async (_l, change) => {
         const session = { ...open, discountId: 'disc_live' }
-        const { service, checkoutSessionModel } = build({ session, plan, promotion })
-        checkoutSessionModel.findOne
+        const { service, checkoutSessionRepository } = build({ session, plan, promotion })
+        checkoutSessionRepository.findOneBy
           .mockResolvedValueOnce(session)
           .mockResolvedValueOnce({ ...session, ...change })
 
         await expect(service.checkoutResumeRedirect(token())).resolves.toBe(fresh)
-        expect(checkoutSessionModel.findOne).toHaveBeenCalledTimes(2)
+        expect(checkoutSessionRepository.findOneBy).toHaveBeenCalledTimes(2)
       })
 
       it('starts a new checkout when the open one predates the discount', async () => {
@@ -227,10 +235,10 @@ describe('BillingService - signed email links', () => {
       ['expired', () => token(nowS() - 1)],
       ['tampered', () => token().replace(/^./, 'x')],
     ])('sends an %s link to the billing page', async (_l, make) => {
-      const { service, checkoutSessionModel } = build({ session: open })
+      const { service, checkoutSessionRepository } = build({ session: open })
 
       await expect(service.checkoutResumeRedirect(make())).resolves.toBe(BILLING)
-      expect(checkoutSessionModel.findOne).not.toHaveBeenCalled()
+      expect(checkoutSessionRepository.findOneBy).not.toHaveBeenCalled()
     })
   })
 
@@ -253,10 +261,12 @@ describe('BillingService - signed email links', () => {
     const BILLING_RETURN = `${BILLING}?from=email&ref=yearly_switch`
 
     const buildYearly = (subscription: any) => {
-      const built = build()
-      const populate = jest.fn().mockResolvedValue(subscription)
-      built.subscriptionModel.findOne = jest.fn(() => ({ populate })) as any
-      return { ...built, populate }
+      const { plan: planRow, ...fields } = subscription ?? {}
+      const built = build({
+        subscription: subscription && { ...fields, plan: planRow?._id ?? 'plan_1' },
+        plan: planRow,
+      })
+      return built
     }
 
     it.each([
@@ -265,22 +275,21 @@ describe('BillingService - signed email links', () => {
       ['for another purpose', () => signLink(secret, 'card', 'sub_1', nowS() + 3600)],
       ['missing', () => undefined],
     ])('sends an %s link to the billing page', async (_label, make) => {
-      const { service, subscriptionModel } = buildYearly(active)
+      const { service, subscriptionRepository } = buildYearly(active)
 
       await expect(service.yearlySwitchRedirect(make())).resolves.toBe(BILLING)
-      expect(subscriptionModel.findOne).not.toHaveBeenCalled()
+      expect(subscriptionRepository.findOneBy).not.toHaveBeenCalled()
     })
 
     it('loads the active subscription by its provider id, with its plan', async () => {
-      const { service, subscriptionModel, populate } = buildYearly(active)
+      const { service, subscriptionRepository } = buildYearly(active)
 
       await service.yearlySwitchRedirect(token())
 
-      expect(subscriptionModel.findOne).toHaveBeenCalledWith({
+      expect(subscriptionRepository.findOneBy).toHaveBeenCalledWith({
         polarSubscriptionId: 'sub_1',
         isActive: true,
       })
-      expect(populate).toHaveBeenCalledWith('plan')
     })
 
     it.each([
@@ -362,8 +371,8 @@ describe('BillingService - signed email links', () => {
     })
 
     it('sends the reader to the billing page when the lookup fails', async () => {
-      const { service, populate } = buildYearly(active)
-      populate.mockRejectedValue(new Error('db down'))
+      const { service, subscriptionRepository } = buildYearly(active)
+      subscriptionRepository.findOneBy.mockRejectedValue(new Error('db down'))
 
       await expect(service.yearlySwitchRedirect(token())).resolves.toBe(BILLING)
     })

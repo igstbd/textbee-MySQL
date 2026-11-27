@@ -1,43 +1,24 @@
 import { Module, forwardRef } from '@nestjs/common'
-import { MongooseModule } from '@nestjs/mongoose'
-import { BullModule } from '@nestjs/bull'
+import { TypeOrmModule } from '@nestjs/typeorm'
 import { WebhookController } from './webhook.controller'
 import { WebhookService } from './webhook.service'
-import {
-  WebhookSubscription,
-  WebhookSubscriptionSchema,
-} from './schemas/webhook-subscription.schema'
-import {
-  WebhookNotification,
-  WebhookNotificationSchema,
-} from './schemas/webhook-notification.schema'
 import { AuthModule } from '../auth/auth.module'
 import { UsersModule } from '../users/users.module'
 import { MailModule } from '../mail/mail.module'
 import { BillingModule } from '../billing/billing.module'
 import { WebhookQueueService } from './queue/webhook-queue.service'
 import { WebhookQueueProcessor } from './queue/webhook-queue.processor'
+import {
+  WebhookNotificationEntity,
+  WebhookSubscriptionEntity,
+} from './webhook.entity'
 
 @Module({
   imports: [
-    MongooseModule.forFeature([
-      {
-        name: WebhookSubscription.name,
-        schema: WebhookSubscriptionSchema,
-      },
-      {
-        name: WebhookNotification.name,
-        schema: WebhookNotificationSchema,
-      },
+    TypeOrmModule.forFeature([
+      WebhookSubscriptionEntity,
+      WebhookNotificationEntity,
     ]),
-    BullModule.registerQueue({
-      name: 'webhook-delivery',
-      defaultJobOptions: {
-        attempts: 1,
-        removeOnComplete: { age: 24 * 3600 }, // 24 hours
-        removeOnFail: { age: 72 * 3600 }, // 72 hours
-      },
-    }),
     AuthModule,
     UsersModule,
     MailModule,
@@ -45,6 +26,6 @@ import { WebhookQueueProcessor } from './queue/webhook-queue.processor'
   ],
   controllers: [WebhookController],
   providers: [WebhookService, WebhookQueueService, WebhookQueueProcessor],
-  exports: [MongooseModule, WebhookService],
+  exports: [WebhookService],
 })
 export class WebhookModule {}

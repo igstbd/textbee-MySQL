@@ -1,28 +1,4 @@
 services:
-  # MongoDB service
-  textbee-db:
-    container_name: textbee-db
-    image: mongo:latest
-    restart: always
-    environment:
-      - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USER:-adminUser}
-      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASS:-adminPassword}
-      - MONGO_INITDB_DATABASE=textbee
-    volumes:
-      # - ./mongo-init.js:/docker-entrypoint-initdb.d/mongo-init.js:ro
-      - mongodb_data:/data/db
-    ports:
-      - "${MONGO_PORT:-27018}:27017"
-    networks:
-      - textbee-network
-    healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 20s
-
-  # MySQL target for the database migration
   textbee-mysql:
     container_name: textbee-mysql
     image: mysql:8.4
@@ -45,23 +21,6 @@ services:
       retries: 5
       start_period: 30s
 
-  # MongoDB Express (optional admin UI)
-  mongo-express:
-    container_name: textbee-mongo-express
-    image: mongo-express:latest
-    restart: always
-    ports:
-      - "${MONGO_EXPRESS_PORT:-8081}:8081"
-    environment:
-      - ME_CONFIG_MONGODB_ADMINUSERNAME=${MONGO_ROOT_USER:-adminUser}
-      - ME_CONFIG_MONGODB_ADMINPASSWORD=${MONGO_ROOT_PASS:-adminPassword}
-      - ME_CONFIG_MONGODB_SERVER=textbee-db
-    depends_on:
-      textbee-db:
-        condition: service_healthy
-    networks:
-      - textbee-network
-
   # NestJS API
   textbee-api:
     container_name: textbee-api
@@ -76,12 +35,10 @@ services:
       - ./api/.env
     environment:
       - PORT=${PORT:-3001}
-      - REDIS_URL=${REDIS_URL:-redis://textbee-redis:6379}
       - MYSQL_URL=${MYSQL_URL:-mysql://textbee:textbee_password@textbee-mysql:3306/textbee}
+    command: ["sh", "-c", "pnpm db:migrate:prod && node dist/main.js"]
 
     depends_on:
-      textbee-db:
-        condition: service_healthy
       textbee-mysql:
         condition: service_healthy
     networks:
@@ -108,30 +65,9 @@ services:
     networks:
       - textbee-network
 
-  # Redis (if SMS queue is needed)
-  textbee-redis:
-    container_name: textbee-redis
-    image: redis:alpine
-    restart: always
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
-    volumes:
-      - redis_data:/data
-    networks:
-      - textbee-network
-    command: redis-server --appendonly yes
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 20s
-
 networks:
   textbee-network:
     driver: bridge
 
 volumes:
-  mongodb_data:
   mysql_data:
-  redis_data: 

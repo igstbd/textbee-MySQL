@@ -1,15 +1,27 @@
 import { createSign, generateKeyPairSync } from 'crypto'
-import { isSnsUrl, SesEventsService, snsStringToSign } from './ses-events.service'
+import {
+  isSnsUrl,
+  SesEventsService,
+  snsStringToSign,
+} from './ses-events.service'
 
 describe('SesEventsService', () => {
-  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+  })
   const certPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
-  const CERT_URL = 'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-abc.pem'
+  const CERT_URL =
+    'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-abc.pem'
   const TOPIC = 'arn:aws:sns:us-east-1:123456789012:ses-events'
   const env = { ...process.env }
 
   const signed = (msg: Record<string, any>, version: '1' | '2' = '2'): any => {
-    const full = { SignatureVersion: version, SigningCertURL: CERT_URL, TopicArn: TOPIC, ...msg }
+    const full = {
+      SignatureVersion: version,
+      SigningCertURL: CERT_URL,
+      TopicArn: TOPIC,
+      ...msg,
+    }
     const signer = createSign(version === '1' ? 'RSA-SHA1' : 'RSA-SHA256')
     signer.update(snsStringToSign(full))
     return { ...full, Signature: signer.sign(privateKey, 'base64') }
@@ -26,17 +38,21 @@ describe('SesEventsService', () => {
       version,
     )
 
-  let model: { updateOne: jest.Mock }
+  let model: { upsert: jest.Mock }
   let service: SesEventsService
   let fetchText: jest.SpyInstance
 
   beforeEach(() => {
     process.env = { ...env, SES_EVENTS_TOPIC_ARN: TOPIC }
-    model = { updateOne: jest.fn().mockResolvedValue({}) }
+    model = { upsert: jest.fn().mockResolvedValue({}) }
     service = new SesEventsService(model as any)
     fetchText = jest.spyOn(service, 'fetchText').mockResolvedValue(certPem)
-    jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined)
-    jest.spyOn((service as any).logger, 'log').mockImplementation(() => undefined)
+    jest
+      .spyOn((service as any).logger, 'warn')
+      .mockImplementation(() => undefined)
+    jest
+      .spyOn((service as any).logger, 'log')
+      .mockImplementation(() => undefined)
   })
   afterAll(() => {
     process.env = env
@@ -48,42 +64,69 @@ describe('SesEventsService', () => {
       bounceType: 'Permanent',
       bounceSubType: 'General',
       timestamp: '2026-09-27T09:59:00.000Z',
-      bouncedRecipients: [{ emailAddress: 'Ada <ADA@example.com>' }, { emailAddress: 'b@example.com' }],
+      bouncedRecipients: [
+        { emailAddress: 'Ada <ADA@example.com>' },
+        { emailAddress: 'b@example.com' },
+      ],
     },
   }
 
-  it.each(['1', '2'] as const)('suppresses a permanent bounce signed with version %s', async (v) => {
-    await expect(service.handle(JSON.stringify(notification(bounce, v)))).resolves.toBe('ok')
+  it.each(['1', '2'] as const)(
+    'suppresses a permanent bounce signed with version %s',
+    async (v) => {
+      await expect(
+        service.handle(JSON.stringify(notification(bounce, v))),
+      ).resolves.toBe('ok')
 
-    expect(model.updateOne).toHaveBeenCalledTimes(2)
-    const [filter, update, options] = model.updateOne.mock.calls[0]
-    expect(filter).toEqual({ email: 'ada@example.com' })
-    expect(update.$set).toMatchObject({ reason: 'bounce', source: 'ses', detail: 'General' })
-    expect(update.$set.at).toEqual(new Date('2026-09-27T09:59:00.000Z'))
-    expect(options).toEqual({ upsert: true })
-  })
+      expect(model.upsert).toHaveBeenCalledTimes(2)
+      const [entity, conflictPaths] = model.upsert.mock.calls[0]
+      expect(entity).toMatchObject({
+        email: 'ada@example.com',
+        reason: 'bounce',
+        source: 'ses',
+        detail: 'General',
+        at: new Date('2026-09-27T09:59:00.000Z'),
+      })
+      expect(conflictPaths).toEqual(['email'])
+    },
+  )
 
   it('suppresses a complaint in the notification format', async () => {
     await service.handle(
       JSON.stringify(
         notification({
           notificationType: 'Complaint',
-          complaint: { complainedRecipients: [{ emailAddress: 'c@example.com' }] },
+          complaint: {
+            complainedRecipients: [{ emailAddress: 'c@example.com' }],
+          },
         }),
       ),
     )
 
-    expect(model.updateOne.mock.calls[0][0]).toEqual({ email: 'c@example.com' })
-    expect(model.updateOne.mock.calls[0][1].$set.reason).toBe('complaint')
+    expect(model.upsert.mock.calls[0][0]).toMatchObject({
+      email: 'c@example.com',
+      reason: 'complaint',
+    })
   })
 
   it.each([
-    ['a transient bounce', { eventType: 'Bounce', bounce: { bounceType: 'Transient', bouncedRecipients: [{ emailAddress: 'a@example.com' }] } }],
+    [
+      'a transient bounce',
+      {
+        eventType: 'Bounce',
+        bounce: {
+          bounceType: 'Transient',
+          bouncedRecipients: [{ emailAddress: 'a@example.com' }],
+        },
+      },
+    ],
     ['a delivery', { eventType: 'Delivery', delivery: {} }],
     ['an unknown shape', { hello: 'world' }],
   ])('ignores %s', async (_l, event) => {
-    await expect(service.handle(JSON.stringify(notification(event)))).resolves.toBe('ok')
-    expect(model.updateOne).not.toHaveBeenCalled()
+    await expect(
+      service.handle(JSON.stringify(notification(event))),
+    ).resolves.toBe('ok')
+    expect(model.upsert).not.toHaveBeenCalled()
   })
 
   it('rejects a message whose content was changed after signing', async () => {
@@ -91,11 +134,14 @@ describe('SesEventsService', () => {
     msg.Message = msg.Message.replace('b@example.com', 'x@example.com')
 
     await expect(service.handle(JSON.stringify(msg))).resolves.toBe('rejected')
-    expect(model.updateOne).not.toHaveBeenCalled()
+    expect(model.upsert).not.toHaveBeenCalled()
   })
 
   it('rejects a certificate outside the SNS host', async () => {
-    const msg = { ...notification(bounce), SigningCertURL: 'https://evil.example.com/cert.pem' }
+    const msg = {
+      ...notification(bounce),
+      SigningCertURL: 'https://evil.example.com/cert.pem',
+    }
 
     await expect(service.handle(JSON.stringify(msg))).resolves.toBe('rejected')
     expect(fetchText).not.toHaveBeenCalled()
@@ -113,17 +159,22 @@ describe('SesEventsService', () => {
       MessageId: 'm2',
       Token: 'tok',
       Message: 'confirm',
-      SubscribeURL: 'https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription&Token=tok',
+      SubscribeURL:
+        'https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription&Token=tok',
       Timestamp: new Date().toISOString(),
     })
 
   it('refuses everything while no topic is configured', async () => {
     delete process.env.SES_EVENTS_TOPIC_ARN
 
-    await expect(service.handle(JSON.stringify(confirmation()))).resolves.toBe('rejected')
-    await expect(service.handle(JSON.stringify(notification(bounce)))).resolves.toBe('rejected')
+    await expect(service.handle(JSON.stringify(confirmation()))).resolves.toBe(
+      'rejected',
+    )
+    await expect(
+      service.handle(JSON.stringify(notification(bounce))),
+    ).resolves.toBe('rejected')
     expect(fetchText).not.toHaveBeenCalled()
-    expect(model.updateOne).not.toHaveBeenCalled()
+    expect(model.upsert).not.toHaveBeenCalled()
   })
 
   it('refuses a subscription confirmation for another topic', async () => {
@@ -142,7 +193,7 @@ describe('SesEventsService', () => {
     })
 
     await expect(service.handle(JSON.stringify(msg))).resolves.toBe('rejected')
-    expect(model.updateOne).not.toHaveBeenCalled()
+    expect(model.upsert).not.toHaveBeenCalled()
   })
 
   it('keeps at most 20 signing certificates', async () => {
@@ -162,9 +213,12 @@ describe('SesEventsService', () => {
   })
 
   it('rejects another topic when one is configured', async () => {
-    process.env.SES_EVENTS_TOPIC_ARN = 'arn:aws:sns:us-east-1:123456789012:other'
+    process.env.SES_EVENTS_TOPIC_ARN =
+      'arn:aws:sns:us-east-1:123456789012:other'
 
-    await expect(service.handle(JSON.stringify(notification(bounce)))).resolves.toBe('rejected')
+    await expect(
+      service.handle(JSON.stringify(notification(bounce))),
+    ).resolves.toBe('rejected')
   })
 
   it('caches the signing certificate', async () => {
@@ -182,10 +236,14 @@ describe('SesEventsService', () => {
   })
 
   it('reports a failed suppression write so the message is retried', async () => {
-    jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined)
-    model.updateOne.mockRejectedValue(new Error('db down'))
+    jest
+      .spyOn((service as any).logger, 'error')
+      .mockImplementation(() => undefined)
+    model.upsert.mockRejectedValue(new Error('db down'))
 
-    await expect(service.handle(JSON.stringify(notification(bounce)))).resolves.toBe('error')
+    await expect(
+      service.handle(JSON.stringify(notification(bounce))),
+    ).resolves.toBe('error')
   })
 
   it('answers invalid input without throwing', async () => {
@@ -197,12 +255,15 @@ describe('SesEventsService', () => {
   it('accepts only https SNS hosts', () => {
     expect(isSnsUrl('https://sns.eu-west-1.amazonaws.com/x.pem')).toBe(true)
     expect(isSnsUrl('http://sns.eu-west-1.amazonaws.com/x.pem')).toBe(false)
-    expect(isSnsUrl('https://sns.eu-west-1.amazonaws.com.evil.com/x.pem')).toBe(false)
+    expect(isSnsUrl('https://sns.eu-west-1.amazonaws.com.evil.com/x.pem')).toBe(
+      false,
+    )
     expect(isSnsUrl('https://evil.com/sns.us-east-1.amazonaws.com')).toBe(false)
   })
 
   it('accepts signing certificates only from the SNS certificate path', () => {
-    const ok = 'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-0a1b2c.pem'
+    const ok =
+      'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-0a1b2c.pem'
     expect(SesEventsService.isSnsCertUrl(ok)).toBe(true)
     for (const bad of [
       'https://sns.us-east-1.amazonaws.com/other.pem',

@@ -1,12 +1,11 @@
-import { Model, Types } from 'mongoose'
+import { Repository } from 'typeorm'
 import {
   PERMISSION_DENIED,
   hoursSincePermissionFailure,
   needsSmsPermission,
   permissionFailureAt,
 } from '../notifications/rules/sms-permission'
-import { DeviceDocument } from './schemas/device.schema'
-import { SMSDocument } from './schemas/sms.schema'
+import { DeviceEntity, SmsEntity } from '../database/entities/gateway.entity'
 import { SMSType } from './sms-type.enum'
 
 export interface SmsPermissionStatus {
@@ -36,28 +35,24 @@ const deviceLabel = (device: any): string | null =>
 // Two indexed reads: the latest outgoing message ({user, createdAt, _id}),
 // then its device only when that message failed for a missing permission.
 export async function loadSmsPermissionStatus(
-  smsModel: Model<SMSDocument>,
-  deviceModel: Model<DeviceDocument>,
-  userId: Types.ObjectId,
+  smsRepository: Repository<SmsEntity> | any,
+  deviceRepository: Repository<DeviceEntity> | any,
+  userId: string | any,
   now: Date,
   options: { includeHeartbeat?: boolean } = {},
 ): Promise<SmsPermissionStatus> {
-  const last: any = await smsModel
-    .findOne({ user: userId, type: SMSType.SENT })
-    .sort({ createdAt: -1, _id: -1 })
-    .select(
-      'status errorCode createdAt updatedAt failedAt device simSubscriptionId simSlotIndex',
-    )
-    .lean()
+  const last = await smsRepository.findOne({
+    where: { user: userId, type: SMSType.SENT },
+    order: { createdAt: 'DESC', _id: 'DESC' },
+  })
 
   const blocked =
     last?.status === 'failed' && last?.errorCode === PERMISSION_DENIED
   const device: any =
     blocked && last.device
-      ? await deviceModel
-          .findById(last.device)
-          .select('appStateInfo enabled name brand model')
-          .lean()
+      ? await deviceRepository.findOne({
+          where: { _id: last.device },
+        })
       : null
 
   const needs = needsSmsPermission(last, device)
@@ -74,16 +69,19 @@ export async function loadSmsPermissionStatus(
 
   if (options.includeHeartbeat) {
     const cutoff = new Date(now.getTime() - HEARTBEAT_WINDOW_MS)
-    const reporting: any[] = await deviceModel
-      .find({
-        user: userId,
-        enabled: true,
-        'appStateInfo.hasSendSmsPermission': false,
-        'appStateInfo.lastUpdated': { $gte: cutoff },
-        lastHeartbeat: { $gte: cutoff },
-      })
-      .select('name brand model appStateInfo lastHeartbeat')
-      .lean()
+    const reporting = await deviceRepository
+      .createQueryBuilder('device')
+      .where('device.user = :userId', { userId })
+      .andWhere('device.enabled = :enabled', { enabled: true })
+      .andWhere(
+        "JSON_UNQUOTE(JSON_EXTRACT(device.appStateInfo, '$.hasSendSmsPermission')) = 'false'",
+      )
+      .andWhere(
+        "JSON_UNQUOTE(JSON_EXTRACT(device.appStateInfo, '$.lastUpdated')) >= :cutoff",
+        { cutoff: cutoff.toISOString() },
+      )
+      .andWhere('device.lastHeartbeat >= :cutoff', { cutoff })
+      .getMany()
     // A send that worked after the report means the report is stale.
     const sentAt =
       last?.status === 'sent' || last?.status === 'delivered'
@@ -93,7 +91,7 @@ export async function loadSmsPermissionStatus(
       (d) =>
         sentAt === undefined ||
         String(d._id) !== String(last.device) ||
-        !(new Date(d.appStateInfo?.lastUpdated).getTime() < sentAt),
+        !(new Date(d.appStateInfo?.lastUpdated as any).getTime() < sentAt),
     )
     if (current.length > 0) {
       const latest = current.reduce((a, b) =>

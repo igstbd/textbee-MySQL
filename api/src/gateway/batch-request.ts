@@ -1,5 +1,5 @@
-import { Types } from 'mongoose'
 import { classifyClient } from '../auth/access-footprint'
+import { isDatabaseId } from '../database/id'
 
 export const BATCH_SOURCES = [
   'dashboard',
@@ -16,7 +16,7 @@ export type BatchRequestDetails = {
   source: BatchSource
   client?: string
   clientVersion?: string
-  apiKey?: Types.ObjectId
+  apiKey?: string
 }
 
 const NAMED_CLIENTS: Record<string, BatchSource> = {
@@ -51,9 +51,9 @@ function namedClient(sdkClient?: string) {
   return undefined
 }
 
-function apiKeyId(value: unknown): Types.ObjectId | undefined {
+function apiKeyId(value: unknown): string | undefined {
   const id = String((value as { _id?: unknown })?._id ?? '')
-  return /^[0-9a-f]{24}$/i.test(id) ? new Types.ObjectId(id) : undefined
+  return isDatabaseId(id) ? id.toLowerCase() : undefined
 }
 
 export function batchRequestDetails(request: any): BatchRequestDetails {

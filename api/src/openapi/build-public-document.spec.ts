@@ -12,7 +12,7 @@ import { SMSType } from '../gateway/sms-type.enum'
 const COMMITTED_SPEC_PATH = join(__dirname, '..', '..', 'openapi.json')
 const REGENERATE_HINT = 'Run `pnpm run export:openapi` and commit openapi.json.'
 
-// Preview mode means no Mongo, no Redis, and no env file, but building the
+// Preview mode needs no database connection or env file, but building the
 // module graph still takes longer than the default jest timeout.
 jest.setTimeout(60_000)
 

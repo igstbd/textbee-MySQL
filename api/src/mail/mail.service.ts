@@ -1,21 +1,21 @@
 import { ISendMailOptions, MailerService } from '@nest-modules/mailer'
 import { Injectable, Logger } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model, Types } from 'mongoose'
+import { InjectRepository } from '@nestjs/typeorm'
+import { randomBytes } from 'crypto'
+import { Repository } from 'typeorm'
 import { layoutContext, renderTemplate } from './render-template'
-import { SentEmail, SentEmailDocument } from './schemas/sent-email.schema'
-import { User, UserDocument } from '../users/schemas/user.schema'
 import {
-  EmailSuppression,
-  EmailSuppressionDocument,
-} from './schemas/email-suppression.schema'
+  EmailSuppressionEntity,
+  SentEmailEntity,
+} from '../database/entities/mail.entity'
+import { UserEntity } from '../database/entities/user.entity'
 import { EmailTemplatesService } from './email-templates.service'
 import { safeFirstName, TemplateVars } from './email-render'
 import { EmailCategory, SkipReason, skipReason } from './email-eligibility'
 import { unsubscribeUrl } from './email-links'
 
 export interface MailLogOptions {
-  userId?: Types.ObjectId | string
+  userId?: { toString(): string } | string
   category: string
   type?: string
   meta?: Record<string, any>
@@ -26,7 +26,7 @@ type SendResult = { sentAt: Date; info?: any; error?: string }
 
 export interface TemplatedEmail {
   key: string
-  userId: Types.ObjectId | string
+  userId: { toString(): string } | string
   /** Defaults to the user's address. */
   to?: string
   vars?: TemplateVars
@@ -82,13 +82,13 @@ export class MailService {
 
   constructor(
     private readonly mailerService: MailerService,
-    @InjectModel(SentEmail.name)
-    private readonly sentEmailModel: Model<SentEmailDocument>,
+    @InjectRepository(SentEmailEntity)
+    private readonly sentEmailRepository: Repository<SentEmailEntity>,
     private readonly emailTemplates: EmailTemplatesService,
-    @InjectModel(User.name)
-    private readonly userModel: Model<UserDocument>,
-    @InjectModel(EmailSuppression.name)
-    private readonly suppressionModel: Model<EmailSuppressionDocument>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
+    @InjectRepository(EmailSuppressionEntity)
+    private readonly suppressionRepository: Repository<EmailSuppressionEntity>,
   ) {}
 
   private senderAddresses(sender: string): { from?: string; replyTo?: string } {
@@ -116,10 +116,14 @@ export class MailService {
     const category = template.stream as EmailCategory
     const log = { userId, category, type: key, meta }
 
-    const user = await this.userModel.findById(userId).lean()
+    const user = await this.userRepository.findOneBy({
+      _id: String(userId).toLowerCase(),
+    })
     const address = (to ?? user?.email)?.trim()
     const suppressed = address
-      ? !!(await this.suppressionModel.exists({ email: address.toLowerCase() }))
+      ? !!(await this.suppressionRepository.existsBy({
+          email: address.toLowerCase(),
+        }))
       : false
     const reason = skipReason(user, suppressed, key)
     if (reason) {
@@ -157,7 +161,8 @@ export class MailService {
       'X-SES-MESSAGE-TAGS': `template=${key}`,
     }
     if (process.env.SES_CONFIGURATION_SET_NOTICES) {
-      headers['X-SES-CONFIGURATION-SET'] = process.env.SES_CONFIGURATION_SET_NOTICES
+      headers['X-SES-CONFIGURATION-SET'] =
+        process.env.SES_CONFIGURATION_SET_NOTICES
     }
     if (template.listUnsubscribeHeader) {
       headers['List-Unsubscribe'] = `<${fullVars.unsubscribeUrl}>`
@@ -165,7 +170,13 @@ export class MailService {
     }
 
     const { from, replyTo } = this.senderAddresses(template.sender)
-    const options: ISendMailOptions = { to: address, subject, html, text, headers }
+    const options: ISendMailOptions = {
+      to: address,
+      subject,
+      html,
+      text,
+      headers,
+    }
     if (from) options.from = from
     if (replyTo) options.replyTo = replyTo
 
@@ -200,11 +211,12 @@ export class MailService {
     log: MailLogOptions,
   ) {
     try {
-      await this.sentEmailModel.create({
+      await this.sentEmailRepository.save({
+        id: randomBytes(12).toString('hex'),
         source: 'api',
         category: log.category,
         type: log.type,
-        user: log.userId,
+        user: log.userId ? String(log.userId).toLowerCase() : null,
         to: address ? [address] : [],
         status: 'skipped',
         error: reason,
@@ -302,11 +314,12 @@ export class MailService {
       const from = options.from ?? process.env.MAIL_FROM
       const replyTo = options.replyTo
 
-      await this.sentEmailModel.create({
+      await this.sentEmailRepository.save({
+        id: randomBytes(12).toString('hex'),
         source: 'api',
         category: log?.category,
         type: log?.type ?? options.template,
-        user: log?.userId,
+        user: log?.userId ? String(log.userId).toLowerCase() : null,
         to: toAddressList(options.to),
         cc: toAddressList(options.cc),
         from: from ? toAddressList(from as any)[0] : undefined,

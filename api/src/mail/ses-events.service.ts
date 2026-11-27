@@ -1,12 +1,9 @@
 import { createVerify } from 'crypto'
 import axios from 'axios'
 import { Injectable, Logger } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model } from 'mongoose'
-import {
-  EmailSuppression,
-  EmailSuppressionDocument,
-} from './schemas/email-suppression.schema'
+import { InjectRepository } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
+import { EmailSuppressionEntity } from '../database/entities/mail.entity'
 
 const SNS_HOST = /^sns\.[a-z0-9-]+\.amazonaws\.com$/
 const SNS_CERT_PATH = /^\/SimpleNotificationService-[A-Za-z0-9]+\.pem$/
@@ -24,9 +21,32 @@ export const isSnsUrl = (value: unknown): boolean => {
 }
 
 const SIGNED_FIELDS: Record<string, string[]> = {
-  Notification: ['Message', 'MessageId', 'Subject', 'Timestamp', 'TopicArn', 'Type'],
-  SubscriptionConfirmation: ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type'],
-  UnsubscribeConfirmation: ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type'],
+  Notification: [
+    'Message',
+    'MessageId',
+    'Subject',
+    'Timestamp',
+    'TopicArn',
+    'Type',
+  ],
+  SubscriptionConfirmation: [
+    'Message',
+    'MessageId',
+    'SubscribeURL',
+    'Timestamp',
+    'Token',
+    'TopicArn',
+    'Type',
+  ],
+  UnsubscribeConfirmation: [
+    'Message',
+    'MessageId',
+    'SubscribeURL',
+    'Timestamp',
+    'Token',
+    'TopicArn',
+    'Type',
+  ],
 }
 
 /** The string SNS signs for a message, or null for an unknown type. */
@@ -41,7 +61,9 @@ export const snsStringToSign = (msg: Record<string, any>): string | null => {
 
 const bareAddress = (value: unknown): string | null => {
   if (typeof value !== 'string') return null
-  const address = (value.match(/<([^<>]+)>\s*$/)?.[1] ?? value).trim().toLowerCase()
+  const address = (value.match(/<([^<>]+)>\s*$/)?.[1] ?? value)
+    .trim()
+    .toLowerCase()
   return /^[^\s@]+@[^\s@]+$/.test(address) ? address : null
 }
 
@@ -53,8 +75,8 @@ export class SesEventsService {
   private readonly certs = new Map<string, string>()
 
   constructor(
-    @InjectModel(EmailSuppression.name)
-    private readonly suppressionModel: Model<EmailSuppressionDocument>,
+    @InjectRepository(EmailSuppressionEntity)
+    private readonly suppressionRepository: Repository<EmailSuppressionEntity>,
   ) {}
 
   async fetchText(url: string): Promise<string> {
@@ -80,13 +102,19 @@ export class SesEventsService {
     const topic = process.env.SES_EVENTS_TOPIC_ARN
     if (!topic || msg.TopicArn !== topic) return 'rejected'
     const sentAt = Date.parse(msg.Timestamp)
-    if (!Number.isFinite(sentAt) || Math.abs(Date.now() - sentAt) > MAX_AGE_MS) {
+    if (
+      !Number.isFinite(sentAt) ||
+      Math.abs(Date.now() - sentAt) > MAX_AGE_MS
+    ) {
       return 'rejected'
     }
     if (!(await this.verify(msg))) return 'rejected'
 
     try {
-      if (msg.Type === 'SubscriptionConfirmation' && isSnsUrl(msg.SubscribeURL)) {
+      if (
+        msg.Type === 'SubscriptionConfirmation' &&
+        isSnsUrl(msg.SubscribeURL)
+      ) {
         await this.fetchText(msg.SubscribeURL)
         this.logger.log('Confirmed the SES events subscription')
       } else if (msg.Type === 'Notification') {
@@ -104,12 +132,22 @@ export class SesEventsService {
   static isSnsCertUrl(value: unknown): boolean {
     if (!isSnsUrl(value)) return false
     const url = new URL(value as string)
-    return SNS_CERT_PATH.test(url.pathname) && url.search === '' && url.username === '' && url.password === '' && url.port === ''
+    return (
+      SNS_CERT_PATH.test(url.pathname) &&
+      url.search === '' &&
+      url.username === '' &&
+      url.password === '' &&
+      url.port === ''
+    )
   }
 
   private async verify(msg: Record<string, any>): Promise<boolean> {
     const algorithm =
-      msg.SignatureVersion === '1' ? 'RSA-SHA1' : msg.SignatureVersion === '2' ? 'RSA-SHA256' : null
+      msg.SignatureVersion === '1'
+        ? 'RSA-SHA1'
+        : msg.SignatureVersion === '2'
+          ? 'RSA-SHA256'
+          : null
     const toSign = snsStringToSign(msg)
     if (!algorithm || !toSign || typeof msg.Signature !== 'string') return false
     if (!SesEventsService.isSnsCertUrl(msg.SigningCertURL)) return false
@@ -124,7 +162,9 @@ export class SesEventsService {
         }
         this.certs.set(safeCertUrl, cert)
       }
-      return createVerify(algorithm).update(toSign, 'utf8').verify(cert, msg.Signature, 'base64')
+      return createVerify(algorithm)
+        .update(toSign, 'utf8')
+        .verify(cert, msg.Signature, 'base64')
     } catch (e) {
       this.logger.warn(`Could not verify an SES event: ${e?.message}`)
       return false
@@ -134,7 +174,8 @@ export class SesEventsService {
   private async record(message: unknown) {
     let event: Record<string, any>
     try {
-      event = typeof message === 'string' ? JSON.parse(message) : (message as any)
+      event =
+        typeof message === 'string' ? JSON.parse(message) : (message as any)
     } catch {
       return
     }
@@ -161,18 +202,15 @@ export class SesEventsService {
       .map((r: any) => bareAddress(r?.emailAddress))
       .filter(Boolean)
     for (const email of addresses) {
-      await this.suppressionModel.updateOne(
-        { email },
+      await this.suppressionRepository.upsert(
         {
-          $set: {
-            reason,
-            source: 'ses',
-            at: Number.isNaN(when.getTime()) ? new Date() : when,
-            ...(typeof detail === 'string' && { detail: detail.slice(0, 200) }),
-          },
-          $setOnInsert: { email },
+          email,
+          reason,
+          source: 'ses',
+          at: Number.isNaN(when.getTime()) ? new Date() : when,
+          ...(typeof detail === 'string' && { detail: detail.slice(0, 200) }),
         },
-        { upsert: true },
+        ['email'],
       )
     }
   }

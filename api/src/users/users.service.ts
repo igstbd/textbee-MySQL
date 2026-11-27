@@ -15,10 +15,7 @@ import { ClientLocation } from '../common/client-address'
 export const USER_EMAIL_EXISTS_ERROR = 'user exists with the same email'
 
 export type UserMilestoneField =
-  | 'firstDeviceAt'
-  | 'firstApiKeyAt'
-  | 'firstSmsAt'
-  | 'firstPaidAt'
+  'firstDeviceAt' | 'firstApiKeyAt' | 'firstSmsAt' | 'firstPaidAt'
 
 type UserId = string | { toString(): string }
 
@@ -223,14 +220,17 @@ export class UsersService {
   }
 
   /** Marks the account verified only while it still holds `email`. */
-  async markEmailVerified(
-    userId: UserId,
-    email: string,
-  ): Promise<boolean> {
-    const result = await this.userRepository.update(
-      { _id: userId.toString(), email, emailVerifiedAt: null },
-      { emailVerifiedAt: new Date() },
-    )
+  async markEmailVerified(userId: UserId, email: string): Promise<boolean> {
+    const result = await this.userRepository
+      .createQueryBuilder()
+      .update(UserEntity)
+      .set({ emailVerifiedAt: new Date() })
+      .where('_id = :id AND email = :email', {
+        id: userId.toString(),
+        email,
+      })
+      .andWhere('emailVerifiedAt IS NULL')
+      .execute()
     return result.affected === 1
   }
 

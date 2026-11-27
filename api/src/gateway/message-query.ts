@@ -1,5 +1,5 @@
 import { HttpException, HttpStatus } from '@nestjs/common'
-import { Types } from 'mongoose'
+import { isDatabaseId } from '../database/id'
 import {
   MessageDirection,
   parseDirectionInput,
@@ -27,8 +27,8 @@ const DATETIME_WITH_OFFSET =
   /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})$/i
 
 export interface ParsedMessageQuery {
-  deviceIds?: Types.ObjectId[]
-  smsBatchId?: Types.ObjectId
+  deviceIds?: string[]
+  smsBatchId?: string
   direction?: MessageDirection
   status?: MessageStatus
   search?: string
@@ -52,7 +52,7 @@ function asSingleString(value: unknown, name: string): string | undefined {
   return value as string
 }
 
-function parseDeviceIds(value: unknown): Types.ObjectId[] | undefined {
+function parseDeviceIds(value: unknown): string[] | undefined {
   if (value === undefined || value === null) return undefined
   // Accept both ?deviceIds=a,b and repeated ?deviceIds=a&deviceIds=b
   const parts: string[] = (Array.isArray(value) ? value : [value])
@@ -68,8 +68,8 @@ function parseDeviceIds(value: unknown): Types.ObjectId[] | undefined {
     badRequest(`Too many deviceIds: ${unique.length}. Maximum is ${MAX_DEVICE_IDS}`)
   }
   return unique.map((id) => {
-    if (!Types.ObjectId.isValid(id)) badRequest(`Invalid device id '${id}'`)
-    return new Types.ObjectId(id)
+    if (!isDatabaseId(id)) badRequest(`Invalid device id '${id}'`)
+    return id.toLowerCase()
   })
 }
 
@@ -114,13 +114,13 @@ export function parseMessageQuery(query: Record<string, unknown>): ParsedMessage
   const direction = parseDirection(query)
 
   const smsBatchIdRaw = asSingleString(query.smsBatchId, 'smsBatchId')
-  let smsBatchId: Types.ObjectId | undefined
+  let smsBatchId: string | undefined
   if (smsBatchIdRaw !== undefined && smsBatchIdRaw.trim() !== '') {
     const trimmed = smsBatchIdRaw.trim()
-    if (!Types.ObjectId.isValid(trimmed)) {
+    if (!isDatabaseId(trimmed)) {
       badRequest(`Invalid smsBatchId '${smsBatchIdRaw}'`)
     }
-    smsBatchId = new Types.ObjectId(trimmed)
+    smsBatchId = trimmed.toLowerCase()
   }
 
   const statusRaw = asSingleString(query.status, 'status')

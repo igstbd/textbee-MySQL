@@ -4,7 +4,7 @@ import {
   ThrottlerException,
   ThrottlerStorage,
 } from '@nestjs/throttler'
-import { Types } from 'mongoose'
+import { isDatabaseId } from '../../database/id'
 import { IP_THROTTLE_LIMIT } from '../../auth/guards/throttle-by-ip.guard'
 import { resolveSetting } from '../app-settings'
 
@@ -44,9 +44,9 @@ export class DeviceRouteThrottleGuard implements CanActivate {
     const res = http.getResponse()
     const rawId = http.getRequest()?.params?.id
     // Only a device route has an id to count; anything else is not this guard's
-    if (!Types.ObjectId.isValid(rawId)) return true
+    if (!isDatabaseId(rawId)) return true
     // One device gets one key in any form of its id
-    const id = new Types.ObjectId(rawId).toHexString()
+    const id = rawId.toLowerCase()
     const key = `device:${context.getClass().name}:${context.getHandler().name}:${id}`
     const limit = deviceRouteLimits.perDevice
     const { totalHits, timeToExpire, isBlocked, timeToBlockExpire } =

@@ -1,6 +1,5 @@
-import { Types } from 'mongoose'
 import { BillingNotificationsProcessor } from './billing-notifications.processor'
-import { BillingNotificationType } from '../schemas/billing-notification.schema'
+import { BillingNotificationType } from '../billing-notification-type'
 
 const chain = (value: any) => {
   const c: any = {
@@ -21,14 +20,14 @@ describe('BillingNotificationsProcessor', () => {
     else process.env.DEFAULT_BILLING_INTERVAL = savedInterval
   })
 
-  const userId = new Types.ObjectId()
+  const userId = '507f1f77bcf86cd799439011'
   const now = new Date('2026-09-27T12:00:00Z')
 
   let mail: { sendTemplated: jest.Mock }
-  let notifications: { updateOne: jest.Mock }
-  let users: { findById: jest.Mock }
+  let notifications: { createQueryBuilder: jest.Mock; updates: any[] }
+  let users: { findOneBy: jest.Mock }
   let sentEmails: { findOne: jest.Mock; countDocuments: jest.Mock }
-  let plans: { find: jest.Mock }
+  let plans: { find: jest.Mock; createQueryBuilder: jest.Mock }
   let devices: { findOne: jest.Mock }
   let promotion: { getLivePromotion: jest.Mock }
   let processor: BillingNotificationsProcessor
@@ -51,8 +50,26 @@ describe('BillingNotificationsProcessor', () => {
   beforeEach(() => {
     jest.useFakeTimers({ now, doNotFake: ['nextTick', 'setImmediate'] })
     mail = { sendTemplated: jest.fn().mockResolvedValue('sent') }
-    notifications = { updateOne: jest.fn().mockResolvedValue(undefined) }
-    users = { findById: jest.fn(() => chain({ signupCountry: 'GB' })) }
+    const updates: any[] = []
+    const updateBuilder: any = {
+      update: jest.fn(() => updateBuilder),
+      set: jest.fn((value) => {
+        updateBuilder.value = value
+        return updateBuilder
+      }),
+      where: jest.fn(() => updateBuilder),
+      execute: jest.fn().mockImplementation(async () => {
+        updates.push(updateBuilder.value)
+        return { affected: 1 }
+      }),
+    }
+    notifications = {
+      createQueryBuilder: jest.fn(() => updateBuilder),
+      updates,
+    }
+    users = {
+      findOneBy: jest.fn().mockResolvedValue({ signupCountry: 'GB' }),
+    }
     sentEmails = {
       findOne: jest.fn(() => chain(null)),
       countDocuments: jest.fn().mockResolvedValue(0),
@@ -64,17 +81,54 @@ describe('BillingNotificationsProcessor', () => {
           { name: 'scale', monthlyLimit: 25000, deviceLimit: 15 },
         ]),
       ),
+      createQueryBuilder: jest.fn(() => {
+        const builder: any = {
+          where: jest.fn(() => builder),
+          getMany: jest.fn(async () => plans.find().lean()),
+        }
+        return builder
+      }),
     }
     devices = { findOne: jest.fn(() => chain({ name: 'Pixel\u0000 6a' })) }
+    const dataSource = {
+      query: jest.fn(async (sql: string, params: any[]) => {
+        if (sql.includes('FROM sent_emails')) {
+          if (sql.includes('COUNT(*)')) {
+            return sentEmails.countDocuments({
+              user: params[0],
+              type: params[1],
+              status: params[2],
+              sentAt: { $gte: new Date(params[3]) },
+            }).then((count: number) => [{ count }])
+          }
+          const result = await sentEmails
+            .findOne({
+              user: params[0],
+              type: params[1],
+              status: params[2],
+              sentAt: { $gte: new Date(params[3]) },
+            })
+            .sort({ sentAt: -1 })
+            .select('sentAt')
+            .lean()
+          return result?.sentAt ? [{ sentAt: result.sentAt }] : []
+        }
+        if (sql.includes('FROM devices')) {
+          const result = await devices.findOne().sort().select().lean()
+          return result ? [result] : []
+        }
+        return []
+      }),
+    }
     promotion = { getLivePromotion: jest.fn().mockResolvedValue(null) }
     processor = new BillingNotificationsProcessor(
       mail as any,
       notifications as any,
       users as any,
-      sentEmails as any,
       plans as any,
-      devices as any,
+      dataSource as any,
       promotion as any,
+      { registerHandler: jest.fn() } as any,
     )
   })
 
@@ -87,7 +141,12 @@ describe('BillingNotificationsProcessor', () => {
 
   it('sends U2 with plan limits and the reset date', async () => {
     await processor.handleSend(
-      job('U2', { processedSmsLastMonth: 300, monthlyLimit: 300, planName: 'free', ...period }),
+      job('U2', {
+        processedSmsLastMonth: 300,
+        monthlyLimit: 300,
+        planName: 'free',
+        ...period,
+      }),
     )
 
     const sent = mail.sendTemplated.mock.calls[0][0]
@@ -101,25 +160,22 @@ describe('BillingNotificationsProcessor', () => {
         proMonthlyLimit: '5,000',
         proDeviceLimit: '5',
         usageLabel: 'Messages in this billing period',
-        upgradeUrl: 'https://app.textbee.dev/checkout/pro?billingInterval=yearly&from=email&ref=U2',
+        upgradeUrl:
+          'https://app.textbee.dev/checkout/pro?billingInterval=yearly&from=email&ref=U2',
         scaleUpgradeUrl:
           'https://app.textbee.dev/checkout/scale?billingInterval=yearly&from=email&ref=U2',
-        billingUrl: 'https://app.textbee.dev/dashboard/account/billing?from=email&ref=U2',
+        billingUrl:
+          'https://app.textbee.dev/dashboard/account/billing?from=email&ref=U2',
         resetDate: '17 October at 22:15 UTC',
       },
     })
-    expect(notifications.updateOne).toHaveBeenCalledWith(
-      { _id: 'n1' },
-      {
-        $set: {
-          lastEmailKey: 'U2',
-          lastEmailAttemptAt: now,
-          lastEmailResult: 'sent',
-          lastEmailSentAt: now,
-        },
-        $inc: { sentEmailCount: 1 },
-      },
-    )
+    expect(notifications.updates[0]).toMatchObject({
+      lastEmailKey: 'U2',
+      lastEmailAttemptAt: now,
+      lastEmailResult: 'sent',
+      lastEmailSentAt: now,
+    })
+    expect(notifications.updates[0].sentEmailCount).toBeInstanceOf(Function)
   })
 
   describe('promotion values', () => {
@@ -154,7 +210,10 @@ describe('BillingNotificationsProcessor', () => {
         polarYearlyProductId: 'prod_scale_y',
       },
     ]
-    const live = (products: string[] = [], over: Record<string, unknown> = {}) => ({
+    const live = (
+      products: string[] = [],
+      over: Record<string, unknown> = {},
+    ) => ({
       discount: {
         id: 'disc_test_1',
         name: 'Spring offer',
@@ -203,7 +262,9 @@ describe('BillingNotificationsProcessor', () => {
 
     it('leaves an uncovered interval empty', async () => {
       plans.find.mockImplementation(() => chain(pricedPlans))
-      promotion.getLivePromotion.mockResolvedValue(live(['prod_pro_y', 'prod_scale_y']))
+      promotion.getLivePromotion.mockResolvedValue(
+        live(['prod_pro_y', 'prod_scale_y']),
+      )
 
       await processor.handleSend(job('U2', { planName: 'free', ...period }))
 
@@ -217,23 +278,32 @@ describe('BillingNotificationsProcessor', () => {
 
     it.each([
       ['a paid plan template', 'U2_paid', live()],
-      ['a repeating discount', 'U2', live([], { duration: 'repeating', duration_in_months: 3 })],
+      [
+        'a repeating discount',
+        'U2',
+        live([], { duration: 'repeating', duration_in_months: 3 }),
+      ],
       ['a one time discount', 'U2', live([], { duration: 'once' })],
       ['Pro yearly not covered', 'U2', live(['prod_pro_m', 'prod_scale_y'])],
       ['no end date', 'U2', live([], { ends_at: null })],
-    ])('leaves every promotion value empty for %s', async (_label, key, promo) => {
-      plans.find.mockImplementation(() => chain(pricedPlans))
-      promotion.getLivePromotion.mockResolvedValue(promo)
+    ])(
+      'leaves every promotion value empty for %s',
+      async (_label, key, promo) => {
+        plans.find.mockImplementation(() => chain(pricedPlans))
+        promotion.getLivePromotion.mockResolvedValue(promo)
 
-      await processor.handleSend(job(key, { planName: 'pro', ...period }))
+        await processor.handleSend(job(key, { planName: 'pro', ...period }))
 
-      const vars = mail.sendTemplated.mock.calls[0][0].vars
-      for (const k of promoKeys) expect(vars[k]).toBe('')
-    })
+        const vars = mail.sendTemplated.mock.calls[0][0].vars
+        for (const k of promoKeys) expect(vars[k]).toBe('')
+      },
+    )
 
     it('fills Pro values and leaves Scale empty when Scale is not covered', async () => {
       plans.find.mockImplementation(() => chain(pricedPlans))
-      promotion.getLivePromotion.mockResolvedValue(live(['prod_pro_m', 'prod_pro_y']))
+      promotion.getLivePromotion.mockResolvedValue(
+        live(['prod_pro_m', 'prod_pro_y']),
+      )
 
       await processor.handleSend(job('U2', { planName: 'free', ...period }))
 
@@ -259,7 +329,11 @@ describe('BillingNotificationsProcessor', () => {
 
   it('names the paid plan and its headroom', async () => {
     await processor.handleSend(
-      job('U1_paid', { processedSmsLastMonth: 4100, monthlyLimit: 5000, planName: 'pro' }),
+      job('U1_paid', {
+        processedSmsLastMonth: 4100,
+        monthlyLimit: 5000,
+        planName: 'pro',
+      }),
     )
 
     expect(mail.sendTemplated.mock.calls[0][0].vars).toMatchObject({
@@ -298,24 +372,44 @@ describe('BillingNotificationsProcessor', () => {
 
   it.each([
     ['daily', 1, '1 message', 'left today', 'midnight UTC'],
-    ['monthly', 10, '10 messages', 'left in your monthly allowance', 'your allowance resets on 17 October at 22:15 UTC'],
-  ])('fills the %s room version of U5', async (roomWindow, roomLeft, left, windowText, note) => {
-    await processor.handleSend(
-      job('U5', { attempted: 5, bulkSendLimit: 50, roomWindow, roomLeft, ...period }),
-    )
+    [
+      'monthly',
+      10,
+      '10 messages',
+      'left in your monthly allowance',
+      'your allowance resets on 17 October at 22:15 UTC',
+    ],
+  ])(
+    'fills the %s room version of U5',
+    async (roomWindow, roomLeft, left, windowText, note) => {
+      await processor.handleSend(
+        job('U5', {
+          attempted: 5,
+          bulkSendLimit: 50,
+          roomWindow,
+          roomLeft,
+          ...period,
+        }),
+      )
 
-    expect(mail.sendTemplated.mock.calls[0][0].vars).toMatchObject({
-      attempted: '5',
-      bulkLimit: '',
-      roomLeft: left,
-      roomWindow: windowText,
-      roomResetNote: note,
-    })
-  })
+      expect(mail.sendTemplated.mock.calls[0][0].vars).toMatchObject({
+        attempted: '5',
+        bulkLimit: '',
+        roomLeft: left,
+        roomWindow: windowText,
+        roomResetNote: note,
+      })
+    },
+  )
 
   it('gives U1 the reset date', async () => {
     await processor.handleSend(
-      job('U1', { processedSmsLastMonth: 250, monthlyLimit: 300, planName: 'free', ...period }),
+      job('U1', {
+        processedSmsLastMonth: 250,
+        monthlyLimit: 300,
+        planName: 'free',
+        ...period,
+      }),
     )
 
     expect(mail.sendTemplated.mock.calls[0][0].vars).toMatchObject({
@@ -349,7 +443,11 @@ describe('BillingNotificationsProcessor', () => {
   it('sends U2 again in a new billing period inside 30 days', async () => {
     // Sent 12 days ago in the previous period; this period started 10 days ago.
     sentEmails.findOne.mockImplementation((filter: any) =>
-      chain(filter.sentAt.$gte <= new Date('2026-09-15T12:00:00Z') ? { sentAt: new Date('2026-09-15T12:00:00Z') } : null),
+      chain(
+        filter.sentAt.$gte <= new Date('2026-09-15T12:00:00Z')
+          ? { sentAt: new Date('2026-09-15T12:00:00Z') }
+          : null,
+      ),
     )
 
     await processor.handleSend(
@@ -369,10 +467,15 @@ describe('BillingNotificationsProcessor', () => {
     const lastSent = new Date(now.getTime() - 2 * 86400000)
     sentEmails.findOne.mockImplementation(() => chain({ sentAt: lastSent }))
 
-    await processor.handleSend(job('U5', { attempted: 5, roomWindow: 'daily', roomLeft: 1 }))
+    await processor.handleSend(
+      job('U5', { attempted: 5, roomWindow: 'daily', roomLeft: 1 }),
+    )
 
     expect(mail.sendTemplated).not.toHaveBeenCalled()
-    expect(sentEmails.findOne.mock.calls[0][0]).toMatchObject({ type: 'U5', status: 'sent' })
+    expect(sentEmails.findOne.mock.calls[0][0]).toMatchObject({
+      type: 'U5',
+      status: 'sent',
+    })
   })
 
   it('cleans the device name for U6', async () => {
@@ -386,7 +489,9 @@ describe('BillingNotificationsProcessor', () => {
 
     await processor.handleSend(job('U6', { planName: 'free' }))
 
-    expect(mail.sendTemplated.mock.calls[0][0].vars.deviceName).toBe('your phone')
+    expect(mail.sendTemplated.mock.calls[0][0].vars.deviceName).toBe(
+      'your phone',
+    )
   })
 
   it.each([
@@ -394,21 +499,25 @@ describe('BillingNotificationsProcessor', () => {
     ['U6_paid', 30],
     ['U3', 7],
     ['U5', 7],
-  ])('skips %s already sent in the last %i days and records when', async (key, days) => {
-    const lastSent = new Date(now.getTime() - 86400000)
-    sentEmails.findOne.mockImplementation(() => chain({ sentAt: lastSent }))
+  ])(
+    'skips %s already sent in the last %i days and records when',
+    async (key, days) => {
+      const lastSent = new Date(now.getTime() - 86400000)
+      sentEmails.findOne.mockImplementation(() => chain({ sentAt: lastSent }))
 
-    await processor.handleSend(job(key, {}))
+      await processor.handleSend(job(key, {}))
 
-    expect(mail.sendTemplated).not.toHaveBeenCalled()
-    const filter = sentEmails.findOne.mock.calls[0][0]
-    expect(filter).toMatchObject({ type: key, status: 'sent' })
-    expect(now.getTime() - filter.sentAt.$gte.getTime()).toBe(days * 86400000)
-    expect(notifications.updateOne).toHaveBeenCalledWith(
-      { _id: 'n1' },
-      { $set: { lastEmailKey: key, lastEmailAttemptAt: lastSent, lastEmailResult: 'skipped' } },
-    )
-  })
+      expect(mail.sendTemplated).not.toHaveBeenCalled()
+      const filter = sentEmails.findOne.mock.calls[0][0]
+      expect(filter).toMatchObject({ type: key, status: 'sent' })
+      expect(now.getTime() - filter.sentAt.$gte.getTime()).toBe(days * 86400000)
+      expect(notifications.updates[0]).toMatchObject({
+        lastEmailKey: key,
+        lastEmailAttemptAt: lastSent,
+        lastEmailResult: 'skipped',
+      })
+    },
+  )
 
   it('sends U4 at most three times in 90 days', async () => {
     sentEmails.countDocuments.mockResolvedValue(3)
@@ -423,7 +532,9 @@ describe('BillingNotificationsProcessor', () => {
   it('sends U4 when two went out in 90 days and none this week', async () => {
     sentEmails.countDocuments.mockResolvedValue(2)
 
-    await processor.handleSend(job('U4', { processedSmsToday: 50, dailyLimit: 50 }))
+    await processor.handleSend(
+      job('U4', { processedSmsToday: 50, dailyLimit: 50 }),
+    )
 
     expect(mail.sendTemplated).toHaveBeenCalledTimes(1)
   })
@@ -439,24 +550,15 @@ describe('BillingNotificationsProcessor', () => {
     async (result) => {
       mail.sendTemplated.mockResolvedValue(result)
 
-      await processor.handleSend(job('U5', { attempted: 120, bulkSendLimit: 50 }))
-
-      expect(notifications.updateOne).toHaveBeenCalledWith(
-        { _id: 'n1' },
-        { $set: { lastEmailKey: 'U5', lastEmailAttemptAt: now, lastEmailResult: result } },
+      await processor.handleSend(
+        job('U5', { attempted: 120, bulkSendLimit: 50 }),
       )
+
+      expect(notifications.updates[0]).toMatchObject({
+        lastEmailKey: 'U5',
+        lastEmailAttemptAt: now,
+        lastEmailResult: result,
+      })
     },
   )
-
-  it('logs a failed email job', () => {
-    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
-
-    processor.onFailed(job('U2'), new Error('smtp down'))
-
-    expect(error).toHaveBeenCalledWith(
-      'billing notification email failed',
-      expect.objectContaining({ notificationId: 'n1', error: 'smtp down' }),
-    )
-    error.mockRestore()
-  })
 })

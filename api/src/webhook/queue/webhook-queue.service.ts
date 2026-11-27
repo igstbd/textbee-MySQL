@@ -1,20 +1,17 @@
 import { Injectable, Logger } from '@nestjs/common'
-import { InjectQueue } from '@nestjs/bull'
-import { Queue } from 'bull'
+import { BackgroundQueueService } from '../../database/background-queue.service'
 
 @Injectable()
 export class WebhookQueueService {
   private readonly logger = new Logger(WebhookQueueService.name)
 
-  constructor(
-    @InjectQueue('webhook-delivery')
-    private readonly webhookQueue: Queue,
-  ) {}
+  constructor(private readonly queue: BackgroundQueueService) {}
 
   async addWebhookDeliveryJob(notificationId: string) {
     // this.logger.debug(`Adding webhook delivery job for notification ${notificationId}`)
 
-    // job options come from the queue defaults in webhook.module.ts
-    await this.webhookQueue.add('deliver-webhook', { notificationId })
+    await this.queue.enqueue('webhook-delivery', 'deliver-webhook', {
+      notificationId,
+    })
   }
 }

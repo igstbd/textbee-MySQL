@@ -1,71 +1,50 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common'
-import { randomUUID } from 'crypto'
-import { Redis } from 'ioredis'
+import { Injectable, Logger } from '@nestjs/common'
 import { Cron, CronExpression } from '@nestjs/schedule'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model, Types } from 'mongoose'
-import { User, UserDocument } from '../../users/schemas/user.schema'
-import {
-  SentEmail,
-  SentEmailDocument,
-} from '../../mail/schemas/sent-email.schema'
+import { InjectRepository } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
+import { UserEntity } from '../../database/entities/user.entity'
+import { SentEmailEntity } from '../../database/entities/mail.entity'
 import { MailService } from '../../mail/mail.service'
 import { AuthService } from '../auth.service'
 import { MonitoredJob, pingJob } from '../../common/job-monitor'
+import {
+  MySqlAdvisoryLock,
+  MysqlAdvisoryLockService,
+} from '../../database/mysql-advisory-lock.service'
 
 const HOUR_MS = 60 * 60 * 1000
 const BATCH = 500
 const MAX_FAILED = 3
-const LOCK_KEY = 'lock:verification-reminder'
-const LOCK_TTL_MS = 55 * 60 * 1000
-// Deletes the lock only while it still holds this run's token.
-const RELEASE =
-  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
 
 // Sends one reminder with a fresh link to password accounts still unverified a day after signup.
 @Injectable()
-export class VerificationReminderTask implements OnModuleDestroy {
+export class VerificationReminderTask {
   private readonly logger = new Logger(VerificationReminderTask.name)
-  private redis?: Redis
 
   constructor(
-    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
-    @InjectModel(SentEmail.name)
-    private readonly sentEmailModel: Model<SentEmailDocument>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
+    @InjectRepository(SentEmailEntity)
+    private readonly sentEmailRepository: Repository<SentEmailEntity>,
     private readonly authService: AuthService,
     private readonly mailService: MailService,
+    private readonly locks: MysqlAdvisoryLockService,
   ) {}
-
-  /** Same Redis the queues use, connected on first use. */
-  protected redisClient(): Redis | null {
-    if (!process.env.REDIS_URL) return null
-    // RESP2 works on any Redis version; ioredis 6 defaults to RESP3 (Redis 6+)
-    this.redis ??= new Redis(process.env.REDIS_URL, {
-      maxRetriesPerRequest: 1,
-      protocol: 2,
-    })
-    return this.redis
-  }
-
-  async onModuleDestroy() {
-    await this.redis?.quit().catch(() => undefined)
-  }
 
   // One run at a time across processes.
   @Cron(CronExpression.EVERY_HOUR)
   async run() {
-    const redis = this.redisClient()
-    const token = randomUUID()
+    let lock: MySqlAdvisoryLock | null
     try {
-      const acquired = redis
-        ? await redis.set(LOCK_KEY, token, 'PX', LOCK_TTL_MS, 'NX')
-        : null
-      if (acquired !== 'OK') {
-        this.logger.log('Verification reminder run skipped: lock not acquired')
-        return
-      }
+      lock = await this.locks.tryAcquire('textbee:verification-reminder')
     } catch (e) {
-      this.logger.error(`Verification reminder lock failed: ${e?.message ?? e}`)
+      this.logger.error(
+        `Verification reminder MySQL lock failed: ${e?.message ?? e}`,
+      )
+      return
+    }
+    if (!lock) {
+      this.logger.log('Verification reminder run skipped: lock not acquired')
       return
     }
 
@@ -76,43 +55,56 @@ export class VerificationReminderTask implements OnModuleDestroy {
     } catch (e) {
       this.logger.error(`Verification reminder run failed: ${e?.message ?? e}`)
     } finally {
-      await redis.eval(RELEASE, 1, LOCK_KEY, token).catch(() => undefined)
+      try {
+        await lock.release()
+      } catch (error) {
+        this.logger.error(
+          `Verification reminder MySQL lock release failed: ${error?.message ?? error}`,
+        )
+      }
     }
   }
 
   async sendDue(now: Date): Promise<number> {
-    const idAt = (ms: number) =>
-      Types.ObjectId.createFromTime(Math.floor(ms / 1000))
-    const start = idAt(now.getTime() - 48 * HOUR_MS)
-    const end = idAt(now.getTime() - 24 * HOUR_MS)
-    let last: Types.ObjectId | null = null
+    const start = new Date(now.getTime() - 48 * HOUR_MS)
+    const end = new Date(now.getTime() - 24 * HOUR_MS)
+    let last: { createdAt: Date; id: string } | null = null
     let sent = 0
 
     // Pages by _id, which carries the creation time, so every account in the window is reached.
     for (;;) {
-      const users = await this.userModel
-        .find({
-          _id: last ? { $gt: last, $lt: end } : { $gte: start, $lt: end },
-          googleId: null,
-          emailVerifiedAt: null,
-          emailVerificationWaivedAt: null,
-          accountDeletionRequestedAt: null,
-          isBanned: { $ne: true },
+      const query = this.userRepository
+        .createQueryBuilder('user')
+        .select(['user._id', 'user.email', 'user.createdAt'])
+        .where('user.createdAt >= :start AND user.createdAt < :end', {
+          start,
+          end,
         })
-        .sort({ _id: 1 })
-        .select('_id email')
-        .limit(BATCH)
-        .lean()
+        .andWhere('user.googleId IS NULL')
+        .andWhere('user.emailVerifiedAt IS NULL')
+        .andWhere('user.emailVerificationWaivedAt IS NULL')
+        .andWhere('user.accountDeletionRequestedAt IS NULL')
+        .andWhere('user.isBanned = :banned', { banned: false })
+        .orderBy('user.createdAt', 'ASC')
+        .addOrderBy('user._id', 'ASC')
+        .take(BATCH)
+      if (last) {
+        query.andWhere(
+          '(user.createdAt > :lastCreated OR (user.createdAt = :lastCreated AND user._id > :lastId))',
+          { lastCreated: last.createdAt, lastId: last.id },
+        )
+      }
+      const users = await query.getMany()
       if (!users.length) return sent
 
       const done = await this.doneUserIds(users.map((u) => u._id))
       for (const user of users) {
         if (done.has(String(user._id))) continue
-        const verificationUrl = await this.authService.mintEmailVerificationLink(
-          user,
-          user.email,
-          { lifetimeMs: 24 * HOUR_MS, source: 'reminder' },
-        )
+        const verificationUrl =
+          await this.authService.mintEmailVerificationLink(user, user.email, {
+            lifetimeMs: 24 * HOUR_MS,
+            source: 'reminder',
+          })
         const result = await this.mailService.sendTemplated({
           key: 'V2',
           userId: user._id,
@@ -123,28 +115,35 @@ export class VerificationReminderTask implements OnModuleDestroy {
         if (result === 'sent') sent++
       }
       if (users.length < BATCH) return sent
-      last = users[users.length - 1]._id
+      last = {
+        createdAt: users[users.length - 1].createdAt,
+        id: users[users.length - 1]._id,
+      }
     }
   }
 
   // Sent or skipped once, or failed MAX_FAILED times.
-  private async doneUserIds(ids: Types.ObjectId[]): Promise<Set<string>> {
-    const rows = await this.sentEmailModel.aggregate([
-      { $match: { type: 'V2', user: { $in: ids } } },
-      {
-        $group: {
-          _id: '$user',
-          done: {
-            $sum: { $cond: [{ $in: ['$status', ['sent', 'skipped']] }, 1, 0] },
-          },
-          failed: { $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] } },
-        },
-      },
-    ])
+  private async doneUserIds(ids: string[]): Promise<Set<string>> {
+    if (!ids.length) return new Set()
+    const rows = await this.sentEmailRepository
+      .createQueryBuilder('email')
+      .select('email.user', 'user')
+      .addSelect(
+        "SUM(CASE WHEN email.status IN ('sent', 'skipped') THEN 1 ELSE 0 END)",
+        'done',
+      )
+      .addSelect(
+        "SUM(CASE WHEN email.status = 'failed' THEN 1 ELSE 0 END)",
+        'failed',
+      )
+      .where('email.type = :type', { type: 'V2' })
+      .andWhere('email.user IN (:...ids)', { ids })
+      .groupBy('email.user')
+      .getRawMany()
     return new Set(
       rows
         .filter((r) => r.done > 0 || r.failed >= MAX_FAILED)
-        .map((r) => String(r._id)),
+        .map((r) => String(r.user)),
     )
   }
 }

@@ -13,40 +13,38 @@
  *   pnpm backfill:rollups --write --only-missing   skip accounts already computed
  *
  * Both passes are idempotent. Re-running is safe: the recompute derives
- * everything from source, and the milestone pass uses $min so a real earlier date
- * is never replaced by a later derived one.
+ * everything from source, and the milestone pass preserves earlier dates.
  *
- * Deliberately does not boot AppModule. That would pull in Bull, so the script
- * would need Redis to count devices, and ScheduleModule, which registers the
- * cron jobs: a one-off script must not be able to fire the nightly sweep. Only
- * Mongoose and the collections the rollup reads are wired up here.
+ * Deliberately does not boot AppModule, so a one-off script cannot register
+ * scheduled jobs. Only MySQL and the entities used by rollups are wired up.
  */
-// First, as in main.ts. This script deliberately avoids AppModule, which is also
-// what loads the environment, so without this MONGO_URI is unset wherever it lives
-// in api/.env and the script refuses to run before it can do anything.
 import 'dotenv/config'
 import { Module } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
-import { MongooseModule } from '@nestjs/mongoose'
-import { ApiKey, ApiKeySchema } from '../src/auth/schemas/api-key.schema'
-import { Device, DeviceSchema } from '../src/gateway/schemas/device.schema'
-import { SMS, SMSSchema } from '../src/gateway/schemas/sms.schema'
+import { TypeOrmModule } from '@nestjs/typeorm'
+import { ApiKeyEntity } from '../src/database/entities/api-key.entity'
 import {
-  Subscription,
-  SubscriptionSchema,
-} from '../src/billing/schemas/subscription.schema'
-import { User, UserSchema } from '../src/users/schemas/user.schema'
+  DeviceEntity,
+  SmsEntity,
+} from '../src/database/entities/gateway.entity'
+import { UserEntity } from '../src/database/entities/user.entity'
 import { UserRollupService } from '../src/users/user-rollup.service'
 
 @Module({
   imports: [
-    MongooseModule.forRoot(process.env.MONGO_URI, { autoIndex: false }),
-    MongooseModule.forFeature([
-      { name: User.name, schema: UserSchema },
-      { name: Device.name, schema: DeviceSchema },
-      { name: ApiKey.name, schema: ApiKeySchema },
-      { name: SMS.name, schema: SMSSchema },
-      { name: Subscription.name, schema: SubscriptionSchema },
+    TypeOrmModule.forRoot({
+      type: 'mysql',
+      url: process.env.MYSQL_URL,
+      charset: 'utf8mb4',
+      timezone: 'Z',
+      entities: [UserEntity, ApiKeyEntity, DeviceEntity, SmsEntity],
+      synchronize: false,
+    }),
+    TypeOrmModule.forFeature([
+      UserEntity,
+      ApiKeyEntity,
+      DeviceEntity,
+      SmsEntity,
     ]),
   ],
   providers: [UserRollupService],
@@ -57,8 +55,8 @@ const WRITE = process.argv.includes('--write')
 const ONLY_MISSING = process.argv.includes('--only-missing')
 
 async function main() {
-  if (!process.env.MONGO_URI) {
-    console.error('MONGO_URI is not set.')
+  if (!process.env.MYSQL_URL) {
+    console.error('MYSQL_URL is not set.')
     process.exit(1)
   }
 

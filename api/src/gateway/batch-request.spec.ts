@@ -1,8 +1,7 @@
-import { Types } from 'mongoose'
 import { batchRequestDetails } from './batch-request'
 import { SMSBatchSchema } from './schemas/sms-batch.schema'
 
-const keyId = new Types.ObjectId()
+const keyId = '000000000000000000000001'
 const withKey = (headers: Record<string, unknown>) => ({
   headers,
   apiKey: { _id: keyId },

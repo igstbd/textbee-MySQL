@@ -21,8 +21,8 @@ const HTTP_METHODS = ['get', 'post', 'patch', 'put', 'delete'] as const
  * Generates the spec published at textbee.dev/openapi.json.
  *
  * Preview mode builds the module graph and reads the controller decorators
- * without instantiating a single provider, so this runs with no Mongo, no
- * Redis, and no env file. The document is filtered to the public allowlist
+ * without instantiating a single provider, so this runs without a database
+ * connection or env file. The document is filtered to the public allowlist
  * afterwards; the runtime Swagger UI keeps serving everything.
  */
 export async function createPublicOpenApiDocument(): Promise<OpenAPIObject> {

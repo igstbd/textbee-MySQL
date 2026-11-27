@@ -38,9 +38,8 @@ lerna-debug.log*
 
 # Env files. `.env` alone missed every variant, so .env.prod, .env.dev, and
 # .env.lambda.example all sat committable in a public repo. No exception for
-# *.example: the lambda one carries real MONGO_URI and FIREBASE_PRIVATE_KEY
-# values. api/.env.example is already tracked and is unaffected, since ignores
-# only apply to untracked files.
+# Environment examples may contain deployment credentials. The tracked
+# api/.env.example remains unaffected by this ignore rule.
 .env
 .env.*
 

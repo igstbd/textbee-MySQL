@@ -34,7 +34,7 @@ describe('GatewayController API key recording', () => {
     expect(gatewayService.heartbeat).toHaveBeenCalledWith(
       deviceId,
       {},
-      apiKeyId,
+      String(apiKeyId).toLowerCase(),
     )
   })
 
@@ -54,7 +54,7 @@ describe('GatewayController API key recording', () => {
     expect(gatewayService.registerDevice).toHaveBeenCalledWith(
       { model: 'Pixel 8' },
       user,
-      apiKeyId,
+      String(apiKeyId).toLowerCase(),
     )
   })
 
@@ -88,7 +88,7 @@ describe('GatewayController API key recording', () => {
     expect(gatewayService.registerDevice).toHaveBeenCalledWith(
       { fcmToken: 'token-a', installId: 'install-a' },
       user,
-      apiKeyId,
+      String(apiKeyId).toLowerCase(),
     )
   })
 
@@ -132,7 +132,7 @@ describe('GatewayController send request details', () => {
       source: 'sdk-js',
       client: 'textbee-js',
       clientVersion: '0.6.1',
-      apiKey: apiKeyId,
+      apiKey: String(apiKeyId).toLowerCase(),
     })
   })
 
@@ -146,7 +146,7 @@ describe('GatewayController send request details', () => {
     expect(gatewayService.sendBulkSMS).toHaveBeenCalledWith(deviceId, body, {
       source: 'api',
       client: 'curl',
-      apiKey: apiKeyId,
+      apiKey: String(apiKeyId).toLowerCase(),
     })
   })
 
@@ -162,7 +162,7 @@ describe('GatewayController send request details', () => {
       source: 'n8n',
       client: 'textbee-n8n',
       clientVersion: '1.3.0',
-      apiKey: apiKeyId,
+      apiKey: String(apiKeyId).toLowerCase(),
     })
   })
 

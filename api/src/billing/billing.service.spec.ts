@@ -1,23 +1,37 @@
 import { Test, TestingModule } from '@nestjs/testing'
-import { getModelToken } from '@nestjs/mongoose'
+import { getRepositoryToken } from '@nestjs/typeorm'
+import { DataSource } from 'typeorm'
 import { createHmac } from 'crypto'
 import { errors } from '@polar-sh/sdk/2026-10'
 import { Types } from 'mongoose'
 import { BillingService } from './billing.service'
-import { Plan } from './schemas/plan.schema'
-import { Subscription } from './schemas/subscription.schema'
-import { User } from '../users/schemas/user.schema'
-import { SMS } from '../gateway/schemas/sms.schema'
-import { PolarWebhookPayload } from './schemas/polar-webhook-payload.schema'
-import { CheckoutSession } from './schemas/checkout-session.schema'
-import { CheckoutAttempt } from './schemas/checkout-attempt.schema'
+import { UserEntity } from '../database/entities/user.entity'
+import {
+  CheckoutAttemptEntity,
+  CheckoutSessionEntity,
+  PlanEntity,
+  PolarWebhookPayloadEntity,
+  SubscriptionEntity,
+} from './billing.entity'
+import { SmsEntity } from '../database/entities/gateway.entity'
 import { BillingNotificationsService } from './billing-notifications.service'
-import { BillingNotificationType } from './schemas/billing-notification.schema'
+import { BillingNotificationType } from './billing-notification-type'
 import { UsersService } from '../users/users.service'
 import { AnalyticsService } from '../analytics/analytics.service'
 import { CheckoutPromotionService } from './checkout-promotion.service'
 
 const noPromotion = { getLivePromotion: async () => null }
+const Plan = PlanEntity
+const Subscription = SubscriptionEntity
+const User = UserEntity
+const SMS = SmsEntity
+const PolarWebhookPayload = PolarWebhookPayloadEntity
+const CheckoutSession = CheckoutSessionEntity
+const CheckoutAttempt = CheckoutAttemptEntity
+const dataSourceProvider = {
+  provide: DataSource,
+  useValue: { query: jest.fn().mockResolvedValue([{ count: 0 }]) },
+}
 
 // Pins apart three failures that used to share one misleading message.
 describe('BillingService - checkout guards', () => {
@@ -27,7 +41,7 @@ describe('BillingService - checkout guards', () => {
   const req = { ip: '127.0.0.1' }
 
   const mockPlanModel = {
-    findOne: jest.fn(),
+    findOneBy: jest.fn(),
   }
   const emptyModel = {}
 
@@ -35,16 +49,17 @@ describe('BillingService - checkout guards', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BillingService,
-        { provide: getModelToken(Plan.name), useValue: mockPlanModel },
-        { provide: getModelToken(Subscription.name), useValue: emptyModel },
-        { provide: getModelToken(User.name), useValue: emptyModel },
-        { provide: getModelToken(SMS.name), useValue: emptyModel },
+        { provide: getRepositoryToken(PlanEntity), useValue: mockPlanModel },
+        { provide: getRepositoryToken(SubscriptionEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(UserEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(SmsEntity), useValue: emptyModel },
         {
-          provide: getModelToken(PolarWebhookPayload.name),
+          provide: getRepositoryToken(PolarWebhookPayloadEntity),
           useValue: emptyModel,
         },
-        { provide: getModelToken(CheckoutSession.name), useValue: emptyModel },
-        { provide: getModelToken(CheckoutAttempt.name), useValue: emptyModel },
+        { provide: getRepositoryToken(CheckoutSessionEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(CheckoutAttemptEntity), useValue: emptyModel },
+        dataSourceProvider,
         { provide: BillingNotificationsService, useValue: {} },
         { provide: UsersService, useValue: { markMilestone: jest.fn() } },
         { provide: AnalyticsService, useValue: { purchase: jest.fn(), checkoutStarted: jest.fn() } },
@@ -68,11 +83,11 @@ describe('BillingService - checkout guards', () => {
     })
 
     // the plan is never looked up, so it can never be blamed
-    expect(mockPlanModel.findOne).not.toHaveBeenCalled()
+    expect(mockPlanModel.findOneBy).not.toHaveBeenCalled()
   })
 
   it('reports an unknown plan as not found, not as unpurchasable', async () => {
-    mockPlanModel.findOne.mockResolvedValue(null)
+    mockPlanModel.findOneBy.mockResolvedValue(null)
 
     await expect(
       service.getCheckoutUrl({
@@ -86,7 +101,7 @@ describe('BillingService - checkout guards', () => {
   })
 
   it('still rejects a real plan that has no Polar products', async () => {
-    mockPlanModel.findOne.mockResolvedValue({ name: 'pro' })
+    mockPlanModel.findOneBy.mockResolvedValue({ name: 'pro' })
 
     await expect(
       service.getCheckoutUrl({
@@ -128,22 +143,23 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BillingService,
-        { provide: getModelToken(Plan.name), useValue: emptyModel },
-        { provide: getModelToken(Subscription.name), useValue: emptyModel },
-        { provide: getModelToken(User.name), useValue: emptyModel },
-        { provide: getModelToken(SMS.name), useValue: emptyModel },
+        { provide: getRepositoryToken(PlanEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(SubscriptionEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(UserEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(SmsEntity), useValue: emptyModel },
         {
-          provide: getModelToken(PolarWebhookPayload.name),
+          provide: getRepositoryToken(PolarWebhookPayloadEntity),
           useValue: emptyModel,
         },
         {
-          provide: getModelToken(CheckoutSession.name),
+          provide: getRepositoryToken(CheckoutSessionEntity),
           useValue: mockCheckoutSessionModel,
         },
         {
-          provide: getModelToken(CheckoutAttempt.name),
+          provide: getRepositoryToken(CheckoutAttemptEntity),
           useValue: mockCheckoutAttemptModel,
         },
+        dataSourceProvider,
         { provide: BillingNotificationsService, useValue: {} },
         { provide: UsersService, useValue: { markMilestone: jest.fn() } },
         { provide: AnalyticsService, useValue: { purchase: jest.fn(), checkoutStarted: jest.fn() } },
@@ -310,16 +326,28 @@ describe('BillingService - canPerformAction account checks', () => {
   const userId = '507f1f77bcf86cd799439011'
   const freePlan = { _id: 'plan_free', name: 'free', dailyLimit: 50, monthlyLimit: 300, bulkSendLimit: 50 }
 
-  const select = jest.fn()
-  const mockUserModel = { findById: jest.fn(() => ({ select })) }
-  const mockSubscriptionModel = { findOne: jest.fn() }
-  const mockPlanModel = { findOne: jest.fn(), findById: jest.fn() }
-  const mockSmsModel = { countDocuments: jest.fn() }
+  const userQueryBuilder = {
+    addSelect: jest.fn(() => userQueryBuilder),
+    where: jest.fn(() => userQueryBuilder),
+    getOne: jest.fn(),
+  }
+  const mockUserRepository = {
+    createQueryBuilder: jest.fn(() => userQueryBuilder),
+    findOneBy: jest.fn(),
+  }
+  const mockSubscriptionRepository = { findOneBy: jest.fn() }
+  const mockPlanRepository = { findOneBy: jest.fn() }
+  const mockUsageCounts = jest.fn()
+  const mockDataSource = {
+    query: jest.fn(async (_sql: string, parameters: [string, Date]) => [
+      { count: await mockUsageCounts(...parameters) },
+    ]),
+  }
   const mockBillingNotifications = { notifyOnce: jest.fn() }
   const emptyModel = {}
 
   const givenUser = (fields: Record<string, unknown> | null) =>
-    select.mockResolvedValue(
+    userQueryBuilder.getOne.mockResolvedValue(
       fields && { _id: userId, email: 'ada@example.com', isBanned: false, ...fields },
     )
 
@@ -327,13 +355,13 @@ describe('BillingService - canPerformAction account checks', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BillingService,
-        { provide: getModelToken(Plan.name), useValue: mockPlanModel },
-        { provide: getModelToken(Subscription.name), useValue: mockSubscriptionModel },
-        { provide: getModelToken(User.name), useValue: mockUserModel },
-        { provide: getModelToken(SMS.name), useValue: mockSmsModel },
-        { provide: getModelToken(PolarWebhookPayload.name), useValue: emptyModel },
-        { provide: getModelToken(CheckoutSession.name), useValue: emptyModel },
-        { provide: getModelToken(CheckoutAttempt.name), useValue: emptyModel },
+        { provide: getRepositoryToken(PlanEntity), useValue: mockPlanRepository },
+        { provide: getRepositoryToken(SubscriptionEntity), useValue: mockSubscriptionRepository },
+        { provide: getRepositoryToken(UserEntity), useValue: mockUserRepository },
+        { provide: getRepositoryToken(PolarWebhookPayloadEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(CheckoutSessionEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(CheckoutAttemptEntity), useValue: emptyModel },
+        { provide: DataSource, useValue: mockDataSource },
         { provide: BillingNotificationsService, useValue: mockBillingNotifications },
         { provide: UsersService, useValue: { markMilestone: jest.fn() } },
         { provide: AnalyticsService, useValue: { purchase: jest.fn(), checkoutStarted: jest.fn() } },
@@ -346,9 +374,9 @@ describe('BillingService - canPerformAction account checks', () => {
     jest.clearAllMocks()
     jest.spyOn(console, 'warn').mockImplementation(() => undefined)
     jest.spyOn(console, 'error').mockImplementation(() => undefined)
-    mockSubscriptionModel.findOne.mockResolvedValue(null)
-    mockPlanModel.findOne.mockResolvedValue(freePlan)
-    mockSmsModel.countDocuments.mockResolvedValue(0)
+    mockSubscriptionRepository.findOneBy.mockResolvedValue(null)
+    mockPlanRepository.findOneBy.mockResolvedValue(freePlan)
+    mockUsageCounts.mockReset().mockResolvedValue(0)
     mockBillingNotifications.notifyOnce.mockResolvedValue(undefined)
   })
 
@@ -359,7 +387,9 @@ describe('BillingService - canPerformAction account checks', () => {
 
     await service.canPerformAction(userId, 'send_sms', 1)
 
-    expect(select).toHaveBeenCalledWith('+emailVerificationWaivedAt')
+    expect(userQueryBuilder.addSelect).toHaveBeenCalledWith(
+      'user.emailVerificationWaivedAt',
+    )
   })
 
   it('blocks an account whose emailVerifiedAt was never written', async () => {
@@ -369,7 +399,7 @@ describe('BillingService - canPerformAction account checks', () => {
       response: { message: 'Please verify your email to continue' },
       status: 400,
     })
-    expect(mockSmsModel.countDocuments).not.toHaveBeenCalled()
+    expect(mockUsageCounts).not.toHaveBeenCalled()
   })
 
   it('blocks an account whose emailVerifiedAt is null', async () => {
@@ -412,19 +442,19 @@ describe('BillingService - canPerformAction account checks', () => {
       async (action) => {
         process.env.LIMIT_EXEMPT_USER_IDS = ` 64b000000000000000000001 , ${userId} `
         givenUser({ emailVerifiedAt: new Date() })
-        mockSmsModel.countDocuments.mockResolvedValue(1000)
+        mockUsageCounts.mockResolvedValue(1000)
 
         await expect(service.canPerformAction(userId, action, 500)).resolves.toEqual({
           overLimit: false,
         })
-        expect(mockSmsModel.countDocuments).not.toHaveBeenCalled()
+        expect(mockUsageCounts).not.toHaveBeenCalled()
       },
     )
 
     it('still enforces limits for an account that is not listed', async () => {
       process.env.LIMIT_EXEMPT_USER_IDS = '64b000000000000000000001'
       givenUser({ emailVerifiedAt: new Date() })
-      mockSmsModel.countDocuments.mockResolvedValue(300)
+      mockUsageCounts.mockResolvedValue(300)
 
       await expect(service.canPerformAction(userId, 'send_sms', 1)).rejects.toMatchObject({
         status: 429,
@@ -467,7 +497,7 @@ describe('BillingService - canPerformAction account checks', () => {
         email: 'person@example.com',
         name: 'Some Person',
       })
-      mockSmsModel.countDocuments.mockResolvedValue(freePlan.dailyLimit)
+      mockUsageCounts.mockResolvedValue(freePlan.dailyLimit)
     })
 
     it('writes one line without the email or name', async () => {
@@ -524,7 +554,7 @@ describe('BillingService - canPerformAction account checks', () => {
 
   it('still applies plan limits to a waived account', async () => {
     givenUser({ emailVerificationWaivedAt: new Date() })
-    mockSmsModel.countDocuments.mockResolvedValue(freePlan.dailyLimit)
+    mockUsageCounts.mockResolvedValue(freePlan.dailyLimit)
 
     await expect(service.canPerformAction(userId, 'send_sms', 1)).rejects.toMatchObject({
       status: 429,
@@ -553,7 +583,7 @@ describe('BillingService - canPerformAction account checks', () => {
     beforeEach(() => {
       delete process.env.RECEIVE_SMS_OVER_LIMIT
       givenUser({ emailVerifiedAt: new Date() })
-      mockSmsModel.countDocuments
+      mockUsageCounts
         .mockResolvedValueOnce(10)
         .mockResolvedValueOnce(freePlan.monthlyLimit)
     })
@@ -623,10 +653,10 @@ describe('BillingService - canPerformAction account checks', () => {
 
     it('does not mark a paid receive inside the extended monthly allowance', async () => {
       const proPlan = { _id: 'plan_pro', name: 'pro', dailyLimit: -1, monthlyLimit: 5000, bulkSendLimit: -1 }
-      mockSubscriptionModel.findOne.mockResolvedValue({ plan: proPlan._id })
-      mockPlanModel.findById.mockResolvedValue(proPlan)
-      mockSmsModel.countDocuments.mockReset()
-      mockSmsModel.countDocuments
+      mockSubscriptionRepository.findOneBy.mockResolvedValue({ plan: proPlan._id })
+      mockPlanRepository.findOneBy.mockResolvedValue(proPlan)
+      mockUsageCounts.mockReset()
+      mockUsageCounts
         .mockResolvedValueOnce(10)
         .mockResolvedValueOnce(proPlan.monthlyLimit)
 
@@ -640,12 +670,12 @@ describe('BillingService - canPerformAction account checks', () => {
     const proPlan = { _id: 'plan_pro', name: 'pro', dailyLimit: -1, monthlyLimit: 5000, bulkSendLimit: -1 }
 
     const givenPaid = (fields: Record<string, unknown> = {}) => {
-      mockSubscriptionModel.findOne.mockResolvedValue({ plan: proPlan._id, ...fields })
-      mockPlanModel.findById.mockResolvedValue(proPlan)
+      mockSubscriptionRepository.findOneBy.mockResolvedValue({ plan: proPlan._id, ...fields })
+      mockPlanRepository.findOneBy.mockResolvedValue(proPlan)
     }
 
     const givenCounts = (today: number, last30Days: number) =>
-      mockSmsModel.countDocuments.mockResolvedValueOnce(today).mockResolvedValueOnce(last30Days)
+      mockUsageCounts.mockResolvedValueOnce(today).mockResolvedValueOnce(last30Days)
 
     const originalSetting = process.env.RECEIVE_SMS_OVER_LIMIT
 
@@ -739,12 +769,12 @@ describe('BillingService - canPerformAction account checks', () => {
     const proPlan = { _id: 'plan_pro', name: 'pro', dailyLimit: -1, monthlyLimit: 5000, bulkSendLimit: -1 }
 
     const givenPaid = () => {
-      mockSubscriptionModel.findOne.mockResolvedValue({ plan: proPlan._id })
-      mockPlanModel.findById.mockResolvedValue(proPlan)
+      mockSubscriptionRepository.findOneBy.mockResolvedValue({ plan: proPlan._id })
+      mockPlanRepository.findOneBy.mockResolvedValue(proPlan)
     }
 
     const givenCounts = (today: number, last30Days: number) =>
-      mockSmsModel.countDocuments.mockResolvedValueOnce(today).mockResolvedValueOnce(last30Days)
+      mockUsageCounts.mockResolvedValueOnce(today).mockResolvedValueOnce(last30Days)
 
     const noticeOf = (type: BillingNotificationType) =>
       mockBillingNotifications.notifyOnce.mock.calls
@@ -823,11 +853,11 @@ describe('BillingService - canPerformAction account checks', () => {
       custom: { _id: 'plan_c', name: 'custom-acme', dailyLimit: 1000, monthlyLimit: 10000, bulkSendLimit: 500 },
     }
     const onPlan = (plan: any) => {
-      mockSubscriptionModel.findOne.mockResolvedValue({ plan: plan._id })
-      mockPlanModel.findById.mockResolvedValue(plan)
+      mockSubscriptionRepository.findOneBy.mockResolvedValue({ plan: plan._id })
+      mockPlanRepository.findOneBy.mockResolvedValue(plan)
     }
     const givenCounts = (today: number, last30Days: number) =>
-      mockSmsModel.countDocuments.mockResolvedValueOnce(today).mockResolvedValueOnce(last30Days)
+      mockUsageCounts.mockResolvedValueOnce(today).mockResolvedValueOnce(last30Days)
     const notices = () => mockBillingNotifications.notifyOnce.mock.calls.map(([n]) => n)
 
     beforeEach(() => {
@@ -1005,7 +1035,7 @@ describe('BillingService - canPerformAction account checks', () => {
 
       await service.canPerformAction(userId, 'send_sms', 1)
 
-      const since = mockSmsModel.countDocuments.mock.calls[0][0].createdAt.$gte as Date
+      const since = mockUsageCounts.mock.calls[0][1] as Date
       expect(since.getUTCHours()).toBe(0)
       expect(since.getUTCMinutes()).toBe(0)
       expect(Date.now() - since.getTime()).toBeLessThan(24 * 3600 * 1000)
@@ -1018,16 +1048,16 @@ describe('BillingService - canPerformAction account checks', () => {
     const customPlan = { _id: 'plan_c', name: 'custom-acme', dailyLimit: 1000, monthlyLimit: 10000, bulkSendLimit: 500 }
     const daysAgo = (days: number) => new Date(Date.now() - days * DAY)
     const givenPastDue = (days: number, fields: Record<string, unknown> = {}, plan: any = proPlan) => {
-      mockSubscriptionModel.findOne.mockResolvedValue({
+      mockSubscriptionRepository.findOneBy.mockResolvedValue({
         plan: plan._id,
         status: 'past_due',
         pastDueAt: daysAgo(days),
         ...fields,
       })
-      mockPlanModel.findById.mockResolvedValue(plan)
+      mockPlanRepository.findOneBy.mockResolvedValue(plan)
     }
     const givenCounts = (today: number, thisPeriod: number) =>
-      mockSmsModel.countDocuments.mockResolvedValueOnce(today).mockResolvedValueOnce(thisPeriod)
+      mockUsageCounts.mockResolvedValueOnce(today).mockResolvedValueOnce(thisPeriod)
     const notices = () => mockBillingNotifications.notifyOnce.mock.calls.map(([n]) => n)
     const original = process.env.PAYMENT_GRACE_DAYS
 
@@ -1132,12 +1162,12 @@ describe('BillingService - canPerformAction account checks', () => {
       afterEach(() => jest.useRealTimers())
 
       const givenPastDueAt = (pastDueAt: unknown) => {
-        mockSubscriptionModel.findOne.mockResolvedValue({
+        mockSubscriptionRepository.findOneBy.mockResolvedValue({
           plan: proPlan._id,
           status: 'past_due',
           pastDueAt,
         })
-        mockPlanModel.findById.mockResolvedValue(proPlan)
+        mockPlanRepository.findOneBy.mockResolvedValue(proPlan)
       }
 
       it('starts exactly at the end of the grace period', async () => {
@@ -1197,12 +1227,12 @@ describe('BillingService - canPerformAction account checks', () => {
     })
 
     it('ignores the status on the free plan', async () => {
-      mockSubscriptionModel.findOne.mockResolvedValue({
+      mockSubscriptionRepository.findOneBy.mockResolvedValue({
         plan: freePlan._id,
         status: 'past_due',
         pastDueAt: daysAgo(10),
       })
-      mockPlanModel.findById.mockResolvedValue(freePlan)
+      mockPlanRepository.findOneBy.mockResolvedValue(freePlan)
       givenCounts(50, 120)
 
       await expect(service.canPerformAction(userId, 'send_sms', 1)).rejects.toMatchObject({
@@ -1287,7 +1317,7 @@ describe('BillingService - canPerformAction account checks', () => {
         pastDueAt: daysAgo(4),
         toObject: () => ({ status: 'past_due' }),
       }
-      mockSubscriptionModel.findOne.mockReturnValue({
+      mockSubscriptionRepository.findOneBy.mockReturnValue({
         populate: jest.fn().mockResolvedValue(subscription),
       })
       givenCounts(12, 80)
@@ -1325,7 +1355,7 @@ describe('BillingService - canPerformAction account checks', () => {
 
     it('keeps the plan limits when the free plan cannot be read', async () => {
       givenPastDue(10)
-      mockPlanModel.findOne.mockResolvedValue(null)
+      mockPlanRepository.findOneBy.mockResolvedValue(null)
       givenCounts(60, 400)
 
       await expect(service.canPerformAction(userId, 'send_sms', 1)).resolves.toEqual({
@@ -1334,7 +1364,7 @@ describe('BillingService - canPerformAction account checks', () => {
     })
 
     it('reports the reduced limits in the usage summary', async () => {
-      select.mockResolvedValue({ _id: userId, createdAt: daysAgo(90) })
+      userQueryBuilder.getOne.mockResolvedValue({ _id: userId, createdAt: daysAgo(90) })
       givenPastDue(4)
       givenCounts(12, 80)
 
@@ -1349,7 +1379,7 @@ describe('BillingService - canPerformAction account checks', () => {
     })
 
     it('reports the plan limits in the usage summary inside the grace period', async () => {
-      select.mockResolvedValue({ _id: userId, createdAt: daysAgo(90) })
+      userQueryBuilder.getOne.mockResolvedValue({ _id: userId, createdAt: daysAgo(90) })
       givenPastDue(1)
       givenCounts(12, 80)
 
@@ -1365,7 +1395,7 @@ describe('BillingService - canPerformAction account checks', () => {
     const signedUp = new Date('2026-01-17T22:15:00.000Z')
     const proPlan = { _id: 'plan_pro', name: 'pro', dailyLimit: -1, monthlyLimit: 5000, bulkSendLimit: -1 }
     const monthlySince = () =>
-      mockSmsModel.countDocuments.mock.calls[1][0].createdAt.$gte as Date
+      mockUsageCounts.mock.calls[1][1] as Date
 
     beforeEach(() => {
       jest.useFakeTimers({ now: new Date('2026-10-04T08:00:00.000Z') })
@@ -1381,13 +1411,13 @@ describe('BillingService - canPerformAction account checks', () => {
     })
 
     it('counts a paid account from its last subscription anniversary and ignores stored period ends', async () => {
-      mockSubscriptionModel.findOne.mockResolvedValue({
+      mockSubscriptionRepository.findOneBy.mockResolvedValue({
         plan: proPlan._id,
         subscriptionStartDate: new Date('2026-06-03T08:00:00.000Z'),
         currentPeriodEnd: new Date('2026-07-03T08:00:00.000Z'),
         subscriptionEndDate: new Date('2026-07-03T08:00:00.000Z'),
       })
-      mockPlanModel.findById.mockResolvedValue(proPlan)
+      mockPlanRepository.findOneBy.mockResolvedValue(proPlan)
 
       await service.canPerformAction(userId, 'send_sms', 1)
 
@@ -1404,7 +1434,7 @@ describe('BillingService - canPerformAction account checks', () => {
     })
 
     it('says when the allowance resets', async () => {
-      mockSmsModel.countDocuments.mockResolvedValueOnce(0).mockResolvedValueOnce(300)
+      mockUsageCounts.mockResolvedValueOnce(0).mockResolvedValueOnce(300)
 
       await expect(service.canPerformAction(userId, 'send_sms', 1)).rejects.toMatchObject({
         status: 429,
@@ -1426,7 +1456,7 @@ describe('BillingService - canPerformAction account checks', () => {
     })
 
     it('passes the period to the approaching notice', async () => {
-      mockSmsModel.countDocuments.mockResolvedValueOnce(0).mockResolvedValueOnce(250)
+      mockUsageCounts.mockResolvedValueOnce(0).mockResolvedValueOnce(250)
 
       await service.canPerformAction(userId, 'send_sms', 1)
 
@@ -1480,19 +1510,20 @@ describe('BillingService - first payment reporting', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BillingService,
-        { provide: getModelToken(Plan.name), useValue: mockPlanModel },
+        { provide: getRepositoryToken(PlanEntity), useValue: mockPlanModel },
         {
-          provide: getModelToken(Subscription.name),
+          provide: getRepositoryToken(SubscriptionEntity),
           useValue: mockSubscriptionModel,
         },
-        { provide: getModelToken(User.name), useValue: mockUserModel },
-        { provide: getModelToken(SMS.name), useValue: emptyModel },
+        { provide: getRepositoryToken(UserEntity), useValue: mockUserModel },
+        { provide: getRepositoryToken(SmsEntity), useValue: emptyModel },
         {
-          provide: getModelToken(PolarWebhookPayload.name),
+          provide: getRepositoryToken(PolarWebhookPayloadEntity),
           useValue: emptyModel,
         },
-        { provide: getModelToken(CheckoutSession.name), useValue: emptyModel },
-        { provide: getModelToken(CheckoutAttempt.name), useValue: emptyModel },
+        { provide: getRepositoryToken(CheckoutSessionEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(CheckoutAttemptEntity), useValue: emptyModel },
+        dataSourceProvider,
         { provide: BillingNotificationsService, useValue: {} },
         { provide: UsersService, useValue: mockUsersService },
         { provide: AnalyticsService, useValue: mockAnalyticsService },
@@ -2649,19 +2680,20 @@ describe('BillingService - webhook limit', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BillingService,
-        { provide: getModelToken(Plan.name), useValue: mockPlanModel },
+        { provide: getRepositoryToken(PlanEntity), useValue: mockPlanModel },
         {
-          provide: getModelToken(Subscription.name),
+          provide: getRepositoryToken(SubscriptionEntity),
           useValue: mockSubscriptionModel,
         },
-        { provide: getModelToken(User.name), useValue: emptyModel },
-        { provide: getModelToken(SMS.name), useValue: emptyModel },
+        { provide: getRepositoryToken(UserEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(SmsEntity), useValue: emptyModel },
         {
-          provide: getModelToken(PolarWebhookPayload.name),
+          provide: getRepositoryToken(PolarWebhookPayloadEntity),
           useValue: emptyModel,
         },
-        { provide: getModelToken(CheckoutSession.name), useValue: emptyModel },
-        { provide: getModelToken(CheckoutAttempt.name), useValue: emptyModel },
+        { provide: getRepositoryToken(CheckoutSessionEntity), useValue: emptyModel },
+        { provide: getRepositoryToken(CheckoutAttemptEntity), useValue: emptyModel },
+        dataSourceProvider,
         { provide: BillingNotificationsService, useValue: {} },
         { provide: UsersService, useValue: {} },
         { provide: AnalyticsService, useValue: {} },

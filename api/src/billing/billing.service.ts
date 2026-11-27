@@ -4,37 +4,25 @@ import {
   HttpStatus,
   Injectable,
 } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model, Types } from 'mongoose'
-import { Plan, PlanDocument } from './schemas/plan.schema'
-import {
-  Subscription,
-  SubscriptionDocument,
-} from './schemas/subscription.schema'
+import { InjectRepository } from '@nestjs/typeorm'
+import { DataSource, In, Repository } from 'typeorm'
 import {
   createPolar,
   webhooks,
   type models,
   type Polar,
 } from '@polar-sh/sdk/2026-10'
-import { User, UserDocument } from '../users/schemas/user.schema'
+import { UserEntity } from '../database/entities/user.entity'
 import { UsersService } from '../users/users.service'
 import { AnalyticsService } from '../analytics/analytics.service'
 import { CheckoutResponseDTO, PlanDTO } from './billing.dto'
-import { SMSDocument } from '../gateway/schemas/sms.schema'
-import { SMS } from '../gateway/schemas/sms.schema'
 import {
-  PolarWebhookPayload,
-  PolarWebhookPayloadDocument,
-} from './schemas/polar-webhook-payload.schema'
-import {
-  CheckoutSession,
-  CheckoutSessionDocument,
-} from './schemas/checkout-session.schema'
-import {
-  CheckoutAttempt,
-  CheckoutAttemptDocument,
-} from './schemas/checkout-attempt.schema'
+  CheckoutAttemptEntity,
+  CheckoutSessionEntity,
+  PlanEntity,
+  PolarWebhookPayloadEntity,
+  SubscriptionEntity,
+} from './billing.entity'
 import { checkoutSource } from './checkout-source'
 import {
   CheckoutPromotionService,
@@ -46,6 +34,12 @@ import {
   BillingNotificationsService,
   BillingNotificationType,
 } from './billing-notifications.service'
+import { createDatabaseId, databaseIdTimestamp, isDatabaseId } from '../database/id'
+
+type PlanDocument = PlanEntity
+type SubscriptionDocument = SubscriptionEntity
+type CheckoutAttempt = Partial<CheckoutAttemptEntity> & { user: string }
+type CheckoutSessionDocument = CheckoutSessionEntity
 import { resolveClientAddress } from '../common/client-address'
 import {
   BillingPeriod,
@@ -137,20 +131,22 @@ export class BillingService {
   private limitHitLog = new Map<string, { at: number; suppressed: number }>()
 
   constructor(
-    @InjectModel(Plan.name) private planModel: Model<PlanDocument>,
-    @InjectModel(Subscription.name)
-    private subscriptionModel: Model<SubscriptionDocument>,
-    @InjectModel(User.name) private userModel: Model<UserDocument>,
-    @InjectModel(SMS.name) private smsModel: Model<SMSDocument>,
-    @InjectModel(PolarWebhookPayload.name)
-    private polarWebhookPayloadModel: Model<PolarWebhookPayloadDocument>,
-    @InjectModel(CheckoutSession.name)
-    private checkoutSessionModel: Model<CheckoutSessionDocument>,
+    @InjectRepository(PlanEntity)
+    private readonly planRepository: Repository<PlanEntity>,
+    @InjectRepository(SubscriptionEntity)
+    private readonly subscriptionRepository: Repository<SubscriptionEntity>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
+    @InjectRepository(PolarWebhookPayloadEntity)
+    private readonly polarWebhookPayloadRepository: Repository<PolarWebhookPayloadEntity>,
+    @InjectRepository(CheckoutSessionEntity)
+    private readonly checkoutSessionRepository: Repository<CheckoutSessionEntity>,
+    @InjectRepository(CheckoutAttemptEntity)
+    private readonly checkoutAttemptRepository: Repository<CheckoutAttemptEntity>,
+    private readonly dataSource: DataSource,
     private readonly billingNotifications: BillingNotificationsService,
     private readonly usersService: UsersService,
     private readonly analyticsService: AnalyticsService,
-    @InjectModel(CheckoutAttempt.name)
-    private checkoutAttemptModel: Model<CheckoutAttemptDocument>,
     private readonly checkoutPromotion: CheckoutPromotionService,
   ) {
     this.polarApi = createPolar({
@@ -162,7 +158,7 @@ export class BillingService {
 
   async getPlans(): Promise<PlanDTO[]> {
     const [plans, live] = await Promise.all([
-      this.planModel.find({ isActive: true }).lean<PlanDTO[]>(),
+      this.planRepository.findBy({ isActive: true }),
       this.checkoutPromotion.getLivePromotion(),
     ])
     return plans.map((plan) => ({ ...plan, promotion: planPromotion(plan, live) }))
@@ -200,21 +196,21 @@ export class BillingService {
   }
 
   async getCurrentSubscription(user: any) {
-    const subscription = await this.subscriptionModel
-      .findOne({
-        user: user._id,
-        isActive: true,
-      })
-      .populate('plan')
+    const subscription = await this.subscriptionRepository.findOneBy({
+      user: String(user._id),
+      isActive: true,
+    })
 
     if (subscription) {
+      const plan = await this.planRepository.findOneBy({ _id: subscription.plan })
       return {
-        ...subscription.toObject(),
-        usage: await this.usageSummary(user, subscription, subscription.plan),
+        ...subscription,
+        plan,
+        usage: await this.usageSummary(user, subscription, plan),
       }
     }
 
-    const plan = await this.planModel.findOne({ name: 'free' })
+    const plan = await this.planRepository.findOneBy({ name: 'free' })
 
     return {
       plan,
@@ -232,7 +228,7 @@ export class BillingService {
   ): BillingPeriod {
     const anchor = periodAnchor({
       signupAt:
-        user?.createdAt ?? new Types.ObjectId(String(user._id)).getTimestamp(),
+        user?.createdAt ?? databaseIdTimestamp(String(user._id)),
       subscription: subscription
         ? {
             planName: plan?.name,
@@ -247,14 +243,11 @@ export class BillingService {
   private async usageSummary(user: any, subscription: any, plan: any) {
     const now = new Date()
     const period = this.usagePeriod(user, subscription, plan, now)
-    const processedSmsToday = await this.smsModel.countDocuments({
-      user: user._id,
-      createdAt: { $gte: dailyWindowStart(now) },
-    })
-    const processedSmsLastMonth = await this.smsModel.countDocuments({
-      user: user._id,
-      createdAt: { $gte: period.start },
-    })
+    const processedSmsToday = await this.countUserSms(
+      user._id,
+      dailyWindowStart(now),
+    )
+    const processedSmsLastMonth = await this.countUserSms(user._id, period.start)
 
     const {
       dailyLimit,
@@ -287,6 +280,14 @@ export class BillingService {
     }
   }
 
+  private async countUserSms(userId: string, since: Date): Promise<number> {
+    const rows = await this.dataSource.query(
+      'SELECT COUNT(*) AS count FROM sms WHERE user_id = ? AND created_at >= ?',
+      [String(userId), since],
+    )
+    return Number(rows[0]?.count ?? 0)
+  }
+
   async getCheckoutUrl({
     user,
     payload,
@@ -310,7 +311,9 @@ export class BillingService {
     })
 
     if (planChange.isPlanChange) {
-      const currentPlan = planChange.currentSubscription.plan as Plan
+      const currentPlan = await this.planRepository.findOneBy({
+        _id: planChange.currentSubscription.plan,
+      })
       return {
         planChange: {
           currentPlan: currentPlan.name,
@@ -341,12 +344,13 @@ export class BillingService {
         : selectedPlan.polarMonthlyProductId,
     )
 
-    const existingCheckoutSession = await this.checkoutSessionModel.findOne({
-      user: user._id,
-      expiresAt: { $gt: new Date() },
-      isCompleted: { $ne: true },
-      isAbandoned: { $ne: true },
-    })
+    const existingCheckoutSession = await this.checkoutSessionRepository
+      .createQueryBuilder('checkout')
+      .where('checkout.user = :user', { user: String(user._id) })
+      .andWhere('checkout.expiresAt > :now', { now: new Date() })
+      .andWhere('checkout.isCompleted = 0')
+      .andWhere('checkout.isAbandoned = 0')
+      .getOne()
 
     // Only reuse a cached checkout created for the same plan, billing
     // interval and discount, otherwise Polar would preselect the wrong product
@@ -423,28 +427,23 @@ export class BillingService {
         userAgent: req.headers?.['user-agent'],
       })
 
-      this.checkoutSessionModel
-        .updateOne(
-          {
-            user: user._id,
-          },
-          {
-            $set: {
-              user: user._id,
-              checkoutSessionId: checkout.id,
-              checkoutUrl: checkout.url,
-              planName: payload.planName,
-              billingInterval,
-              expiresAt: new Date(checkout.expires_at),
-              payload: checkout,
-              sessionStartedAt: new Date(),
-              discountId: appliedDiscountId,
-              isCompleted: false,
-              isAbandoned: false,
-            },
-            $unset: { completedAt: 1 },
-          },
-          { upsert: true },
+      this.checkoutSessionRepository
+        .save(
+          this.checkoutSessionRepository.create({
+            _id: existingCheckoutSession?._id ?? createDatabaseId(),
+            user: String(user._id),
+            checkoutSessionId: checkout.id,
+            checkoutUrl: checkout.url,
+            planName: payload.planName,
+            billingInterval,
+            expiresAt: new Date(checkout.expires_at),
+            payload: checkout,
+            sessionStartedAt: new Date(),
+            discountId: appliedDiscountId,
+            isCompleted: false,
+            isAbandoned: false,
+            completedAt: null,
+          }),
         )
         .catch((error) => {
           console.error(error)
@@ -470,7 +469,13 @@ export class BillingService {
 
   private recordCheckoutAttempt(attempt: CheckoutAttempt) {
     Promise.resolve()
-      .then(() => this.checkoutAttemptModel.create(attempt))
+      .then(() =>
+        this.checkoutAttemptRepository.save({
+          ...attempt,
+          _id: createDatabaseId(),
+          user: String(attempt.user),
+        }),
+      )
       .catch((error) => {
         console.error('failed to record checkout attempt', error?.message)
       })
@@ -515,7 +520,7 @@ export class BillingService {
       })
     }
 
-    const selectedPlan = await this.planModel.findOne({ name: planName })
+    const selectedPlan = await this.planRepository.findOneBy({ name: planName })
 
     if (!selectedPlan) {
       console.error(`Checkout requested for unknown plan "${planName}"`)
@@ -535,11 +540,14 @@ export class BillingService {
       throw new BadRequestException('Plan cannot be purchased')
     }
 
-    const currentSubscription = await this.subscriptionModel
-      .findOne({ user: user._id, isActive: true })
-      .populate('plan')
+    const currentSubscription = await this.subscriptionRepository.findOneBy({
+      user: String(user._id),
+      isActive: true,
+    })
 
-    const currentPlan = currentSubscription?.plan as Plan | undefined
+    const currentPlan = currentSubscription
+      ? await this.planRepository.findOneBy({ _id: currentSubscription.plan })
+      : undefined
     const currentInterval = this.normalizeBillingInterval(
       currentSubscription?.recurringInterval,
     )
@@ -591,8 +599,8 @@ export class BillingService {
         polarSubscription = page?.items?.[0] ?? null
 
         if (polarSubscription) {
-          this.subscriptionModel
-            .updateOne(
+          this.subscriptionRepository
+            .update(
               { _id: currentSubscription._id },
               {
                 polarSubscriptionId: polarSubscription.id,
@@ -778,11 +786,12 @@ export class BillingService {
       })
 
       // An open cached checkout for the old plan must not be reusable anymore
-      this.checkoutSessionModel
-        .updateOne(
-          { user: user._id, isCompleted: { $ne: true } },
-          { isAbandoned: true },
-        )
+      this.checkoutSessionRepository
+        .createQueryBuilder()
+        .update()
+        .set({ isAbandoned: true })
+        .where('user = :user AND isCompleted = 0', { user: String(user._id) })
+        .execute()
         .catch((error) => {
           console.error(error)
         })
@@ -839,65 +848,65 @@ export class BillingService {
   }
 
   async getActiveSubscription(userId: string) {
-    const user = await this.userModel.findById(new Types.ObjectId(userId))
-    const plans = await this.planModel.find()
+    const user = await this.userRepository.findOneBy({ _id: userId })
+    if (!user) throw new Error('User not found')
+    const plans = await this.planRepository.find()
 
     const customPlans = plans.filter((plan) => plan.name?.startsWith('custom'))
     const scalePlan = plans.find((plan) => plan.name === 'scale')
     const proPlan = plans.find((plan) => plan.name === 'pro')
     const freePlan = plans.find((plan) => plan.name === 'free')
 
-    const customPlanSubscription = await this.subscriptionModel.findOne({
-      user: user._id,
-      plan: { $in: customPlans.map((plan) => plan._id) },
-      isActive: true,
-    })
+    const customPlanSubscription = customPlans.length
+      ? await this.subscriptionRepository
+          .createQueryBuilder('subscription')
+          .where('subscription.user = :user', { user: user._id })
+          .andWhere('subscription.plan IN (:...plans)', {
+            plans: customPlans.map((plan) => plan._id),
+          })
+          .andWhere('subscription.isActive = 1')
+          .getOne()
+      : null
 
     if (customPlanSubscription) {
-      return customPlanSubscription.populate('plan')
+      return {
+        ...customPlanSubscription,
+        plan: await this.planRepository.findOneBy({ _id: customPlanSubscription.plan }),
+      }
     }
 
     if (scalePlan) {
-      const scalePlanSubscription = await this.subscriptionModel.findOne({
+      const scalePlanSubscription = await this.subscriptionRepository.findOneBy({
         user: user._id,
         plan: scalePlan._id,
         isActive: true,
       })
 
       if (scalePlanSubscription) {
-        return scalePlanSubscription.populate('plan')
+        return { ...scalePlanSubscription, plan: scalePlan }
       }
     }
 
-    const proPlanSubscription = await this.subscriptionModel.findOne({
+    const proPlanSubscription = proPlan ? await this.subscriptionRepository.findOneBy({
       user: user._id,
       plan: proPlan._id,
       isActive: true,
-    })
+    }) : null
 
     if (proPlanSubscription) {
-      return proPlanSubscription.populate('plan')
+      return { ...proPlanSubscription, plan: proPlan }
     }
 
-    const freePlanSubscription = await this.subscriptionModel.findOne({
+    const freePlanSubscription = freePlan ? await this.subscriptionRepository.findOneBy({
       user: user._id,
       plan: freePlan._id,
       isActive: true,
-    })
+    }) : null
 
     if (freePlanSubscription) {
-      return freePlanSubscription.populate('plan')
+      return { ...freePlanSubscription, plan: freePlan }
     }
 
-    // create a new free plan subscription
-    // const newFreePlanSubscription = await this.subscriptionModel.create({
-    //   user: user._id,
-    //   plan: freePlan._id,
-    //   isActive: true,
-    //   startDate: new Date(),
-    // })
-
-    // return newFreePlanSubscription.populate('plan')
     return {
       user,
       plan: freePlan,
@@ -953,7 +962,7 @@ export class BillingService {
     if (!this.isOnPaymentHold(subscription, plan, now)) {
       return { ...limits, paymentHold: false }
     }
-    const freePlan = await this.planModel.findOne({ name: 'free' })
+    const freePlan = await this.planRepository.findOneBy({ name: 'free' })
     if (!freePlan) return { ...limits, paymentHold: false }
     // Never looser than a limit already set on the account. -1 is unlimited.
     const tighter = (own: number, free: number) => {
@@ -971,7 +980,7 @@ export class BillingService {
   }
 
   private notifyApproachingLimits(
-    userId: Types.ObjectId,
+    userId: string,
     planName: string,
     used: { today: number; thisPeriod: number },
     limits: { dailyLimit: number; monthlyLimit: number },
@@ -1034,31 +1043,37 @@ export class BillingService {
   }
 
   async getUserLimits(userId: string) {
-    const subscription = await this.subscriptionModel
-      .findOne({ user: new Types.ObjectId(userId), isActive: true })
-      .populate('plan')
+    const subscription = await this.subscriptionRepository.findOneBy({
+      user: userId,
+      isActive: true,
+    })
 
     if (!subscription) {
       // Default to free plan limits
-      const freePlan = await this.planModel.findOne({ name: 'free' })
+      const freePlan = await this.planRepository.findOneBy({ name: 'free' })
       return this.getEffectiveLimits(null, freePlan)
     }
 
     // Use custom limits if set, otherwise fall back to plan limits
-    return this.getEffectiveLimits(subscription, subscription.plan)
+    const plan = await this.planRepository.findOneBy({ _id: subscription.plan })
+    return this.getEffectiveLimits(subscription, plan)
   }
 
   async notifyDeviceLimitReached(
-    userId: Types.ObjectId | string,
+    userId: string | { toString(): string },
     deviceLimit: number,
     activeDeviceCount: number,
   ) {
-    const subscription = await this.subscriptionModel
-      .findOne({ user: new Types.ObjectId(String(userId)), isActive: true })
-      .populate('plan')
-    const planName = (subscription?.plan as Plan | undefined)?.name ?? 'free'
+    const subscription = await this.subscriptionRepository.findOneBy({
+      user: String(userId),
+      isActive: true,
+    })
+    const plan = subscription
+      ? await this.planRepository.findOneBy({ _id: subscription.plan })
+      : undefined
+    const planName = plan?.name ?? 'free'
     await this.billingNotifications.notifyOnce({
-      userId,
+      userId: String(userId),
       type: BillingNotificationType.DEVICE_LIMIT_REACHED,
       title: 'Active device limit reached',
       message: `Your plan allows up to ${deviceLimit} active device(s) and you have ${activeDeviceCount}. Disable or delete another device, or upgrade your plan to connect more devices.`,
@@ -1085,13 +1100,13 @@ export class BillingService {
     const { polarSubscriptionId } = input
     const now = new Date()
     const rows = polarSubscriptionId
-      ? await this.subscriptionModel.find({ polarSubscriptionId })
+      ? await this.subscriptionRepository.findBy({ polarSubscriptionId })
       : []
-    const userId = input.userId || (rows[0] ? String(rows[0].user) : undefined)
-    if (!userId || !Types.ObjectId.isValid(userId)) {
+    const userId = input.userId || rows[0]?.user
+    if (!isDatabaseId(userId)) {
       throw new Error(`No user for Polar subscription ${polarSubscriptionId}`)
     }
-    const user = new Types.ObjectId(userId)
+    const user = userId
     const plan = await this.planFor(input.newPlanPolarProductId, input.newPlanName)
 
     const decision = decideSync({
@@ -1128,17 +1143,24 @@ export class BillingService {
     if (!plan) {
       throw new Error('Plan not found')
     }
-    const planId = decision.keepPlan ?? plan._id
+    const planId =
+      typeof decision.keepPlan === 'string'
+        ? decision.keepPlan
+        : (decision.keepPlan as PlanEntity | undefined)?._id ?? plan._id
 
     // Two live Polar subscriptions on one account: the newest started one wins,
     // so renewals of the older one cannot flip the plan back and forth.
     const rivals = polarSubscriptionId
-      ? await this.subscriptionModel.find({
-          user,
-          isActive: true,
-          polarSubscriptionId: { $nin: [null, polarSubscriptionId] },
-          polarEndedAt: null,
-        })
+      ? await this.subscriptionRepository
+          .createQueryBuilder('subscription')
+          .where('subscription.user = :user', { user })
+          .andWhere('subscription.isActive = 1')
+          .andWhere('subscription.polarSubscriptionId IS NOT NULL')
+          .andWhere('subscription.polarSubscriptionId != :polarSubscriptionId', {
+            polarSubscriptionId,
+          })
+          .andWhere('subscription.polarEndedAt IS NULL')
+          .getMany()
       : []
     const started = input.subscriptionStartDate?.getTime() ?? 0
     const outranked = rivals.some(
@@ -1153,65 +1175,56 @@ export class BillingService {
     }
 
     // A running subscription has no end cause.
-    const running = input.status === 'active' && !input.cancelAtPeriodEnd
-    const update = {
-      $set: defined({
-        user,
-        plan: planId,
-        isActive: !outranked,
-        currentPeriodStart: input.currentPeriodStart,
-        currentPeriodEnd: input.currentPeriodEnd,
-        subscriptionStartDate: input.subscriptionStartDate,
-        subscriptionEndDate: input.cancelAtPeriodEnd
-          ? (input.endsAt ?? input.currentPeriodEnd ?? null)
-          : null,
-        status: input.status,
-        amount: input.amount,
-        currency: input.currency,
-        recurringInterval: input.recurringInterval,
-        polarSubscriptionId,
-        polarCustomerId: input.polarCustomerId,
-        cancelAtPeriodEnd: input.cancelAtPeriodEnd,
-        polarProductId: input.newPlanPolarProductId,
-        discountId: input.discountId,
-      }),
-      // Only moves forward, so a late write can never lower it.
-      ...(input.modifiedAt && { $max: { polarEventAt: input.modifiedAt } }),
-      ...(running && { $unset: { churnCause: 1 } }),
-    }
-    // The decision above read the rows earlier; a webhook handled at the same
-    // time may have ended or advanced the row since. The filter repeats both
-    // checks, so such a write finds no row, collides on the unique index, and
-    // is dropped.
-    const key = polarSubscriptionId
-      ? {
+    const current = polarSubscriptionId
+      ? await this.subscriptionRepository.findOneBy({
           polarSubscriptionId,
           plan: planId,
-          polarEndedAt: null,
-          ...(input.modifiedAt
-            ? {
-                $or: [
-                  { polarEventAt: null },
-                  { polarEventAt: { $lte: input.modifiedAt } },
-                ],
-              }
-            : { polarEventAt: null }),
-        }
-      : { user, plan: planId }
-    const current = await this.upsertSubscription(key, update)
-    if (!current) {
+        })
+      : await this.subscriptionRepository.findOneBy({ user, plan: planId })
+    if (
+      current?.polarEndedAt ||
+      (current?.polarEventAt &&
+        (!input.modifiedAt || current.polarEventAt > input.modifiedAt))
+    ) {
       console.log(
         `Dropped a concurrent event for Polar subscription ${polarSubscriptionId}`,
       )
       return { success: true, plan: plan.name, ignored: 'stale' as const }
     }
+    const running = input.status === 'active' && !input.cancelAtPeriodEnd
+    const fields = defined({
+      user,
+      plan: planId,
+      isActive: !outranked,
+      currentPeriodStart: input.currentPeriodStart,
+      currentPeriodEnd: input.currentPeriodEnd,
+      subscriptionStartDate: input.subscriptionStartDate,
+      subscriptionEndDate: input.cancelAtPeriodEnd
+        ? (input.endsAt ?? input.currentPeriodEnd ?? null)
+        : null,
+      status: input.status,
+      amount: input.amount,
+      currency: input.currency,
+      recurringInterval: input.recurringInterval,
+      polarSubscriptionId,
+      polarCustomerId: input.polarCustomerId,
+      cancelAtPeriodEnd: input.cancelAtPeriodEnd,
+      polarProductId: input.newPlanPolarProductId,
+      discountId: input.discountId,
+      ...(input.modifiedAt && { polarEventAt: input.modifiedAt }),
+      ...(running && { churnCause: null }),
+    })
+    const currentRow = await this.subscriptionRepository.save({
+      ...(current ?? { _id: createDatabaseId() }),
+      ...fields,
+    })
 
     // A revoke handled at the same time can end another plan's row of this
     // subscription while this one was written; the end wins.
     const linked = polarSubscriptionId
-      ? await this.subscriptionModel.find({ polarSubscriptionId })
+      ? await this.subscriptionRepository.findBy({ polarSubscriptionId })
       : []
-    const ended = linked.find((row: any) => row.polarEndedAt)
+    const ended = linked.find((row) => row.polarEndedAt)
     if (ended) {
       await this.endPolarSubscription({
         user,
@@ -1225,102 +1238,123 @@ export class BillingService {
 
     // A plan change of this subscription handled at the same time with a
     // newer event wins; this row becomes its history.
-    const eventAt = (row: any) => row?.polarEventAt?.getTime?.() ?? -Infinity
+    const eventAt = (row: SubscriptionEntity) =>
+      row?.polarEventAt?.getTime?.() ?? -Infinity
     const newer = linked.some(
-      (row: any) =>
-        String(row._id) !== String(current._id) &&
-        eventAt(row) > eventAt(current),
+      (row) =>
+        row._id !== currentRow._id &&
+        eventAt(row) > eventAt(currentRow),
     )
     const replace = {
-      $set: { isActive: false, status: REPLACED_STATUS, subscriptionEndDate: now },
-      $unset: { churnCause: 1 },
+      isActive: false,
+      status: REPLACED_STATUS,
+      subscriptionEndDate: now,
+      churnCause: null,
     }
     if (newer) {
       // Only while the row still holds this event; a newer one may own it now.
-      await this.subscriptionModel.updateMany(
-        {
-          _id: current._id,
+      const guardedUpdate = this.subscriptionRepository
+        .createQueryBuilder()
+        .update()
+        .set(replace)
+        .where('id = :id AND user_id = :user AND polar_ended_at IS NULL', {
+          id: currentRow._id,
           user,
-          polarEndedAt: null,
-          polarEventAt: current.polarEventAt ?? null,
-        },
-        replace,
-      )
+        })
+      if (currentRow.polarEventAt) {
+        guardedUpdate.andWhere('polar_event_at = :eventAt', {
+          eventAt: currentRow.polarEventAt,
+        })
+      } else {
+        guardedUpdate.andWhere('polar_event_at IS NULL')
+      }
+      await guardedUpdate.execute()
       return { success: true, plan: plan.name, ignored: 'stale' as const }
     }
     let deactivated = 0
     if (polarSubscriptionId) {
-      // The other plan rows of this subscription, never one a newer event wrote.
-      const history = {
-        polarSubscriptionId,
-        user,
-        _id: { $ne: current._id },
-        polarEndedAt: null,
-        ...(current.polarEventAt && {
-          $or: [
-            { polarEventAt: null },
-            { polarEventAt: { $lte: current.polarEventAt } },
-          ],
-        }),
-      }
-      const replaced = await this.subscriptionModel.updateMany(
-        { ...history, isActive: true },
-        replace,
-      )
+      const history = this.subscriptionRepository
+        .createQueryBuilder()
+        .update()
+        .where(
+          'polar_subscription_id = :polarSubscriptionId AND user_id = :user AND id != :id AND polar_ended_at IS NULL',
+          { polarSubscriptionId, user, id: currentRow._id },
+        )
+      const applyEventOrder = (builder: any) =>
+        currentRow.polarEventAt
+          ? builder.andWhere(
+              '(polar_event_at IS NULL OR polar_event_at <= :eventAt)',
+              { eventAt: currentRow.polarEventAt },
+            )
+          : builder
+      const replaced = await applyEventOrder(
+        history.clone().set(replace).andWhere('is_active = 1'),
+      ).execute()
       // Rows another subscription turned off earlier keep their end date.
-      await this.subscriptionModel.updateMany(
-        {
-          ...history,
-          isActive: false,
-          status: { $nin: [REPLACED_STATUS, ...ENDED_STATUSES] },
-        },
-        { $set: { status: REPLACED_STATUS }, $unset: { churnCause: 1 } },
-      )
-      deactivated += replaced?.modifiedCount ?? 0
+      await applyEventOrder(
+        history
+          .clone()
+          .set({ status: REPLACED_STATUS, churnCause: null })
+          .andWhere('is_active = 0')
+          .andWhere('status NOT IN (:...statuses)', {
+            statuses: [REPLACED_STATUS, ...ENDED_STATUSES],
+          }),
+      ).execute()
+      deactivated += replaced.affected ?? 0
     }
 
     if (!outranked) {
-      // Rows of this subscription were handled above, by event time.
-      const others = {
-        user,
-        isActive: true,
-        _id: { $ne: current._id },
-        ...(polarSubscriptionId && {
-          polarSubscriptionId: { $ne: polarSubscriptionId },
-        }),
+      const others = this.subscriptionRepository
+        .createQueryBuilder()
+        .update()
+        .where('user_id = :user AND is_active = 1 AND id != :id', {
+          user,
+          id: currentRow._id,
+        })
+      if (polarSubscriptionId) {
+        others.andWhere(
+          '(polar_subscription_id IS NULL OR polar_subscription_id != :polarSubscriptionId)',
+          { polarSubscriptionId },
+        )
       }
-      // Rows without a Polar id are replaced. Another Polar subscription keeps
-      // its status: Polar still bills it.
-      const replaced = await this.subscriptionModel.updateMany(
-        { ...others, polarSubscriptionId: null },
-        replace,
-      )
-      const result = await this.subscriptionModel.updateMany(others, {
-        $set: { isActive: false, subscriptionEndDate: now },
-      })
-      deactivated += (replaced?.modifiedCount ?? 0) + (result?.modifiedCount ?? 0)
+      const replaced = await others
+        .clone()
+        .set(replace)
+        .andWhere('polar_subscription_id IS NULL')
+        .execute()
+      const result = await others
+        .clone()
+        .set({ isActive: false, subscriptionEndDate: now })
+        .execute()
+      deactivated += (replaced.affected ?? 0) + (result.affected ?? 0)
     }
     console.log(`Deactivated subscriptions: ${deactivated}`)
 
     // Two plan events of this subscription can still pass the checks above at
     // the same time; the newest event keeps the row.
     if (polarSubscriptionId) {
-      const live = await this.subscriptionModel.find({
+      const live = await this.subscriptionRepository.findBy({
         polarSubscriptionId,
         user,
         isActive: true,
       })
       if (live.length > 1) {
         // Rows without an event time rank last; a tie goes to this event's row.
-        const rank = (row: any) => row?.polarEventAt?.getTime?.() ?? 0
-        const mine = (row: any) => Number(String(row._id) === String(current._id))
+        const rank = (row: SubscriptionEntity) =>
+          row?.polarEventAt?.getTime?.() ?? 0
+        const mine = (row: SubscriptionEntity) =>
+          Number(row._id === currentRow._id)
         const [, ...stale] = [...live].sort(
-          (a: any, b: any) => rank(b) - rank(a) || mine(b) - mine(a),
+          (a, b) => rank(b) - rank(a) || mine(b) - mine(a),
         )
-        await this.subscriptionModel.updateMany(
-          { _id: { $in: stale.map((row: any) => row._id) } },
-          replace,
-        )
+        if (stale.length) {
+          await this.subscriptionRepository
+            .createQueryBuilder()
+            .update()
+            .set(replace)
+            .where('id IN (:...ids)', { ids: stale.map((row) => row._id) })
+            .execute()
+        }
       }
     }
 
@@ -1338,31 +1372,18 @@ export class BillingService {
 
   private async planFor(polarProductId?: string, planName?: string) {
     if (polarProductId) {
-      return this.planModel.findOne({
-        $or: [
-          { polarMonthlyProductId: polarProductId },
-          { polarYearlyProductId: polarProductId },
-        ],
-      })
+      return this.planRepository
+        .createQueryBuilder('plan')
+        .where('plan.polarMonthlyProductId = :productId', {
+          productId: polarProductId,
+        })
+        .orWhere('plan.polarYearlyProductId = :productId', {
+          productId: polarProductId,
+        })
+        .getOne()
     }
-    if (planName) return this.planModel.findOne({ name: planName })
+    if (planName) return this.planRepository.findOneBy({ name: planName })
     return null
-  }
-
-  // Concurrent webhooks race the upsert; the unique index turns the loser into an update.
-  private async upsertSubscription(key: Record<string, any>, update: any) {
-    try {
-      return await this.subscriptionModel.findOneAndUpdate(key, update, {
-        upsert: true,
-        returnDocument: 'after',
-      })
-    } catch (error) {
-      const raced =
-        error?.code === 11000 &&
-        error?.keyPattern?.polarSubscriptionId !== undefined
-      if (!raced) throw error
-      return this.subscriptionModel.findOneAndUpdate(key, update, { returnDocument: 'after' })
-    }
   }
 
   /** Ends every row of a Polar subscription. Ending is final; see decideSync. */
@@ -1373,7 +1394,7 @@ export class BillingService {
     hasRows,
     endedAt,
   }: {
-    user: Types.ObjectId
+    user: string
     plan: PlanDocument | null
     input: PolarSubscriptionSync
     hasRows: boolean
@@ -1385,14 +1406,23 @@ export class BillingService {
     endedAt = new Date(endedAt)
 
     if (polarSubscriptionId && hasRows) {
-      await this.subscriptionModel.updateMany(
-        { polarSubscriptionId, isActive: true },
-        { $set: { isActive: false, status, subscriptionEndDate: endedAt } },
-      )
-      await this.subscriptionModel.updateMany(
-        { polarSubscriptionId, polarEndedAt: null },
-        { $set: { polarEndedAt: endedAt } },
-      )
+      await this.subscriptionRepository
+        .createQueryBuilder()
+        .update()
+        .set({ isActive: false, status, subscriptionEndDate: endedAt })
+        .where('polar_subscription_id = :polarSubscriptionId AND is_active = 1', {
+          polarSubscriptionId,
+        })
+        .execute()
+      await this.subscriptionRepository
+        .createQueryBuilder()
+        .update()
+        .set({ polarEndedAt: endedAt })
+        .where(
+          'polar_subscription_id = :polarSubscriptionId AND polar_ended_at IS NULL',
+          { polarSubscriptionId },
+        )
+        .execute()
       await this.restoreLiveSubscription(user)
       return
     }
@@ -1426,29 +1456,33 @@ export class BillingService {
     // Only a row that started with this subscription is taken for it, so the
     // end of an unrelated old purchase cannot end a live row.
     const started = input.subscriptionStartDate?.getTime()
-    const legacy = (
-      await this.subscriptionModel.find({
-        user,
-        plan: plan._id,
-        isActive: true,
-        polarSubscriptionId: null,
-        assignedBy: null,
-      })
-    ).find(
+    const legacyRows = await this.subscriptionRepository.findBy({
+      user,
+      plan: plan._id,
+      isActive: true,
+      polarSubscriptionId: null,
+    })
+    const legacy = legacyRows.find(
       (row: any) =>
         started !== undefined &&
         Math.abs((row.subscriptionStartDate?.getTime?.() ?? NaN) - started) <=
           2 * 60 * 1000,
     )
     if (legacy) {
-      await this.subscriptionModel.updateMany({ _id: legacy._id }, { $set: fields })
+      await this.subscriptionRepository.update({ _id: legacy._id }, fields)
       return
     }
     if (!polarSubscriptionId) return
-    await this.upsertSubscription(
-      { polarSubscriptionId, plan: plan._id },
-      { $set: { user, plan: plan._id, ...fields } },
-    )
+    const existing = await this.subscriptionRepository.findOneBy({
+      polarSubscriptionId,
+      plan: plan._id,
+    })
+    await this.subscriptionRepository.save({
+      ...(existing ?? { _id: createDatabaseId() }),
+      user,
+      plan: plan._id,
+      ...fields,
+    })
   }
 
   /**
@@ -1487,7 +1521,7 @@ export class BillingService {
 
       // Loaded only now, and only once per account, because the conversion
       // event needs the email to hash for matching.
-      const user = await this.userModel.findById(userId)
+      const user = await this.userRepository.findOneBy({ _id: userId })
       if (!user) return
 
       this.analyticsService.purchase(user as any, {
@@ -1516,33 +1550,39 @@ export class BillingService {
     if (!polarSubscriptionId) return
     if (status !== 'past_due' && status !== 'active') return
     // Events can arrive out of order; only a newer status change is applied.
-    const newer = {
-      polarSubscriptionId,
-      $or: [{ statusEventAt: null }, { statusEventAt: { $lt: eventAt } }],
-    }
-    if (status === 'active') {
-      await this.subscriptionModel.updateMany(newer, {
-        $set: { statusEventAt: eventAt },
-        $unset: { pastDueAt: 1 },
+    const newer = this.subscriptionRepository
+      .createQueryBuilder()
+      .update()
+      .where('polar_subscription_id = :polarSubscriptionId', {
+        polarSubscriptionId,
       })
+      .andWhere('(status_event_at IS NULL OR status_event_at < :eventAt)', {
+        eventAt,
+      })
+    if (status === 'active') {
+      await newer
+        .set({ statusEventAt: eventAt, pastDueAt: null })
+        .execute()
       return
     }
     if (pastDueAt) {
-      await this.subscriptionModel.updateMany(
-        { ...newer, isActive: true },
-        { $set: { pastDueAt: new Date(pastDueAt), statusEventAt: eventAt } },
-      )
+      await newer
+        .clone()
+        .set({ pastDueAt: new Date(pastDueAt), statusEventAt: eventAt })
+        .andWhere('is_active = 1')
+        .execute()
       return
     }
     // Keeps the first start of the retry period.
-    await this.subscriptionModel.updateMany(
-      { ...newer, isActive: true, pastDueAt: null },
-      { $set: { pastDueAt: eventAt, statusEventAt: eventAt } },
-    )
-    await this.subscriptionModel.updateMany(
-      { ...newer, isActive: true },
-      { $set: { statusEventAt: eventAt } },
-    )
+    await newer
+      .clone()
+      .set({ pastDueAt: eventAt, statusEventAt: eventAt })
+      .andWhere('is_active = 1 AND past_due_at IS NULL')
+      .execute()
+    await newer
+      .set({ statusEventAt: eventAt })
+      .andWhere('is_active = 1')
+      .execute()
   }
 
   /** payment_failed when the provider ended the plan right after a failed renewal. */
@@ -1566,17 +1606,27 @@ export class BillingService {
       Math.abs(ends - eventAt.getTime()) <= 3 * 60 * 60 * 1000
     if (!endsNow || !polarSubscriptionId) return 'customer'
 
-    const pastDue = await this.subscriptionModel.exists({
-      polarSubscriptionId,
-      pastDueAt: { $ne: null },
-    })
+    const pastDue = (await this.subscriptionRepository
+      .createQueryBuilder('subscription')
+      .where('subscription.polarSubscriptionId = :polarSubscriptionId', {
+        polarSubscriptionId,
+      })
+      .andWhere('subscription.pastDueAt IS NOT NULL')
+      .getCount()) > 0
     if (pastDue) return 'payment_failed'
 
-    const recentPastDue = await this.polarWebhookPayloadModel.exists({
-      'payload.data.id': polarSubscriptionId,
-      'payload.data.status': 'past_due',
-      createdAt: { $gte: new Date(eventAt.getTime() - 35 * 24 * 60 * 60 * 1000) },
-    })
+    const recentPastDue = (await this.polarWebhookPayloadRepository
+      .createQueryBuilder('payload')
+      .where('payload.polarSubscriptionId = :polarSubscriptionId', {
+        polarSubscriptionId,
+      })
+      .andWhere('JSON_UNQUOTE(JSON_EXTRACT(payload.payload, "$.data.status")) = :status', {
+        status: 'past_due',
+      })
+      .andWhere('payload.createdAt >= :since', {
+        since: new Date(eventAt.getTime() - 35 * 24 * 60 * 60 * 1000),
+      })
+      .getCount()) > 0
     return recentPastDue ? 'payment_failed' : 'customer'
   }
 
@@ -1593,7 +1643,7 @@ export class BillingService {
     churnCause?: 'customer' | 'payment_failed'
   }) {
     if (!polarSubscriptionId || !churnCause) return
-    const rows = await this.subscriptionModel.find({ polarSubscriptionId })
+    const rows = await this.subscriptionRepository.findBy({ polarSubscriptionId })
     const current = rows.filter(
       (row: any) =>
         row.isActive ||
@@ -1601,9 +1651,9 @@ export class BillingService {
           row.subscriptionEndDate?.getTime?.() === row.polarEndedAt.getTime()),
     )
     if (!current.length) return
-    await this.subscriptionModel.updateMany(
-      { _id: { $in: current.map((row: any) => row._id) } },
-      { $set: { churnCause } },
+    await this.subscriptionRepository.update(
+      { _id: In(current.map((row) => row._id)) },
+      { churnCause },
     )
   }
 
@@ -1612,36 +1662,26 @@ export class BillingService {
    * pays for is still live, that one takes over at once rather than at its
    * next renewal.
    */
-  private async restoreLiveSubscription(user: Types.ObjectId) {
-    const active = await this.subscriptionModel.find({ user, isActive: true })
+  private async restoreLiveSubscription(user: string) {
+    const active = await this.subscriptionRepository.findBy({ user, isActive: true })
     if (active.length) return
-    const live = (
-      await this.subscriptionModel.find({
-        user,
-        isActive: false,
-        polarEndedAt: null,
-        polarSubscriptionId: { $nin: [null] },
+    const live = await this.subscriptionRepository
+      .createQueryBuilder('subscription')
+      .where('subscription.user = :user AND subscription.isActive = 0', { user })
+      .andWhere('subscription.polarEndedAt IS NULL')
+      .andWhere('subscription.polarSubscriptionId IS NOT NULL')
+      .andWhere('subscription.polarProductId IS NOT NULL')
+      .andWhere('subscription.status NOT IN (:...statuses)', {
+        statuses: [REPLACED_STATUS, ...ENDED_STATUSES],
       })
-      // Only rows this sync wrote, which carry their product; older history
-      // rows may hold plans set by hand long ago.
-    ).filter(
-      (row: any) =>
-        row.polarProductId &&
-        !ENDED_STATUSES.has(row.status) &&
-        row.status !== REPLACED_STATUS,
-    )
+      .orderBy('subscription.subscriptionStartDate', 'DESC')
+      .addOrderBy('subscription.polarEventAt', 'DESC')
+      .addOrderBy('subscription.updatedAt', 'DESC')
+      .getMany()
     if (!live.length) return
-    const at = (value: any) => value?.getTime?.() ?? 0
-    // The newest started subscription, and its newest row (the current plan).
-    live.sort(
-      (a: any, b: any) =>
-        at(b.subscriptionStartDate) - at(a.subscriptionStartDate) ||
-        at(b.polarEventAt) - at(a.polarEventAt) ||
-        at(b.updatedAt) - at(a.updatedAt),
-    )
-    await this.subscriptionModel.updateMany(
+    await this.subscriptionRepository.update(
       { _id: live[0]._id },
-      { $set: { isActive: true, subscriptionEndDate: null } },
+      { isActive: true, subscriptionEndDate: null },
     )
   }
 
@@ -1674,9 +1714,11 @@ export class BillingService {
     value: number,
   ): Promise<{ overLimit: boolean }> {
     try {
-      const user = await this.userModel
-        .findById(userId)
-        .select('+emailVerificationWaivedAt')
+      const user = await this.userRepository
+        .createQueryBuilder('user')
+        .addSelect('user.emailVerificationWaivedAt')
+        .where('user._id = :userId', { userId })
+        .getOne()
       if (!user) {
         throw new HttpException(
           { message: 'User not found' },
@@ -1708,15 +1750,15 @@ export class BillingService {
       }
 
       let plan: PlanDocument
-      const subscription = await this.subscriptionModel.findOne({
+      const subscription = await this.subscriptionRepository.findOneBy({
         user: user._id,
         isActive: true,
       })
 
       if (!subscription) {
-        plan = await this.planModel.findOne({ name: 'free' })
+        plan = await this.planRepository.findOneBy({ name: 'free' })
       } else {
-        plan = await this.planModel.findById(subscription.plan)
+        plan = await this.planRepository.findOneBy({ _id: subscription.plan })
       }
 
       const now = new Date()
@@ -1736,14 +1778,11 @@ export class BillingService {
       }
 
       const period = this.usagePeriod(user, subscription, plan, now)
-      const processedSmsToday = await this.smsModel.countDocuments({
-        user: user._id,
-        createdAt: { $gte: dailyWindowStart(now) },
-      })
-      const processedSmsLastMonth = await this.smsModel.countDocuments({
-        user: user._id,
-        createdAt: { $gte: period.start },
-      })
+      const processedSmsToday = await this.countUserSms(
+        user._id,
+        dailyWindowStart(now),
+      )
+      const processedSmsLastMonth = await this.countUserSms(user._id, period.start)
 
       const { dailyLimit, monthlyLimit, bulkSendLimit } = effectiveLimits
       const dailyFinite = dailyLimit !== -1
@@ -1913,21 +1952,21 @@ export class BillingService {
   }
 
   async getUsage(userId: string) {
-    const user = await this.userModel.findById(userId).select('createdAt')
-    const subscription = await this.subscriptionModel.findOne({
-      user: new Types.ObjectId(userId),
+    const user = await this.userRepository.findOneBy({ _id: userId })
+    const subscription = await this.subscriptionRepository.findOneBy({
+      user: userId,
       isActive: true,
     })
 
     let plan: PlanDocument
     if (!subscription) {
-      plan = await this.planModel.findOne({ name: 'free' })
+      plan = await this.planRepository.findOneBy({ name: 'free' })
     } else {
-      plan = await this.planModel.findById(subscription.plan)
+      plan = await this.planRepository.findOneBy({ _id: subscription.plan })
     }
 
     return this.usageSummary(
-      user ?? { _id: new Types.ObjectId(userId) },
+      user ?? { _id: userId, createdAt: databaseIdTimestamp(userId) },
       subscription,
       plan,
     )
@@ -1966,7 +2005,8 @@ export class BillingService {
     const productId = payload.data?.product?.id || payload.data?.product_id
     const productName = payload.data?.product?.name || payload.data?.product_name
 
-    await this.polarWebhookPayloadModel.create({
+    await this.polarWebhookPayloadRepository.save({
+      _id: createDatabaseId(),
       userId,
       eventType,
       name,
@@ -1974,6 +2014,7 @@ export class BillingService {
       payload,
       productId,
       productName,
+      polarSubscriptionId: payload.data?.id,
     })
   }
 
@@ -1989,10 +2030,14 @@ export class BillingService {
     const polarSubscriptionId = this.linkId(token, 'card')
     if (!polarSubscriptionId) return fallback
     try {
-      const subscription = await this.subscriptionModel.findOne({
-        polarSubscriptionId,
-        polarCustomerId: { $nin: [null, ''] },
-      })
+      const subscription = await this.subscriptionRepository
+        .createQueryBuilder('subscription')
+        .where('subscription.polarSubscriptionId = :polarSubscriptionId', {
+          polarSubscriptionId,
+        })
+        .andWhere('subscription.polarCustomerId IS NOT NULL')
+        .andWhere("subscription.polarCustomerId != ''")
+        .getOne()
       if (!subscription?.polarCustomerId) return fallback
       const session = await this.polarApi.customerSessions.create({
         customer_id: subscription.polarCustomerId,
@@ -2012,7 +2057,7 @@ export class BillingService {
     if (!checkoutSessionId) return billingUrl()
     let session: CheckoutSessionDocument | null = null
     try {
-      session = await this.checkoutSessionModel.findOne({ checkoutSessionId })
+      session = await this.checkoutSessionRepository.findOneBy({ checkoutSessionId })
     } catch (error) {
       console.error('failed to load a checkout from an email link', error?.message)
     }
@@ -2026,7 +2071,7 @@ export class BillingService {
       // The checkout may have completed or expired during the discount check.
       let current: CheckoutSessionDocument | null = null
       try {
-        current = await this.checkoutSessionModel.findOne({ checkoutSessionId })
+        current = await this.checkoutSessionRepository.findOneBy({ checkoutSessionId })
       } catch (error) {
         console.error('failed to reload a checkout from an email link', error?.message)
       }
@@ -2046,7 +2091,7 @@ export class BillingService {
     const live = await this.checkoutPromotion.getLivePromotion()
     if (!live) return stored === null
     try {
-      const plan = await this.planModel.findOne({ name: session.planName })
+      const plan = await this.planRepository.findOneBy({ name: session.planName })
       const productId =
         session.billingInterval === 'yearly'
           ? plan?.polarYearlyProductId
@@ -2068,13 +2113,16 @@ export class BillingService {
     if (!polarSubscriptionId) return billingUrl()
     let subscription: SubscriptionDocument | null = null
     try {
-      subscription = await this.subscriptionModel
-        .findOne({ polarSubscriptionId, isActive: true })
-        .populate('plan')
+      subscription = await this.subscriptionRepository.findOneBy({
+        polarSubscriptionId,
+        isActive: true,
+      })
     } catch (error) {
       console.error('failed to load a subscription from an email link', error?.message)
     }
-    const plan = subscription?.plan as Plan | undefined
+    const plan = subscription
+      ? await this.planRepository.findOneBy({ _id: subscription.plan })
+      : undefined
     if (!plan?.name || plan.name.startsWith('custom') || !plan.polarYearlyProductId) {
       return billingUrl()
     }
@@ -2141,24 +2189,25 @@ export class BillingService {
     }
     if (!update) return
 
-    await this.checkoutSessionModel
-      .updateOne({ checkoutSessionId }, update)
+    await this.checkoutSessionRepository
+      .update({ checkoutSessionId }, update)
       .catch((error) => {
         console.error('failed to sync checkout session status', error)
       })
 
     if (status === 'succeeded') {
       try {
-        const latest = await this.checkoutAttemptModel
-          .findOne({ checkoutSessionId })
-          .sort({ createdAt: -1 })
-          .select('_id completedAt')
-          .lean()
+        const latest = await this.checkoutAttemptRepository.findOne({
+          where: { checkoutSessionId },
+          order: { createdAt: 'DESC' },
+        })
         if (latest && !latest.completedAt) {
-          await this.checkoutAttemptModel.updateOne(
-            { _id: latest._id, completedAt: { $exists: false } },
-            { $set: { completedAt: update.completedAt } },
-          )
+          await this.checkoutAttemptRepository
+            .createQueryBuilder()
+            .update()
+            .set({ completedAt: update.completedAt })
+            .where('id = :id AND completed_at IS NULL', { id: latest._id })
+            .execute()
         }
       } catch (error) {
         console.error('failed to complete checkout attempt', error?.message)

@@ -5,7 +5,6 @@ import {
   HttpStatus,
   Injectable,
 } from '@nestjs/common'
-import mongoose from 'mongoose'
 import { AuthService } from '../auth.service'
 
 @Injectable()
@@ -18,13 +17,17 @@ export class CanModifyApiKey implements CanActivate {
     const apiKeyId = request.params.id
     const userId = request.user?.id
 
-    const isValidId = mongoose.Types.ObjectId.isValid(apiKeyId)
+    const isValidId =
+      typeof apiKeyId === 'string' && /^[a-f\d]{24}$/i.test(apiKeyId)
     if (!isValidId) {
       throw new HttpException({ error: 'Invalid id' }, HttpStatus.BAD_REQUEST)
     }
 
     if (!userId) {
-      throw new HttpException({ error: 'Unauthorized' }, HttpStatus.UNAUTHORIZED)
+      throw new HttpException(
+        { error: 'Unauthorized' },
+        HttpStatus.UNAUTHORIZED,
+      )
     }
 
     const apiKey = await this.authService.findApiKeyById(apiKeyId)

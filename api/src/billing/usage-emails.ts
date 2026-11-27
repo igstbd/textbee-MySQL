@@ -1,4 +1,4 @@
-import { BillingNotificationType } from './schemas/billing-notification.schema'
+import { BillingNotificationType } from './billing-notification-type'
 import { cleanTimezone } from '../common/client-address'
 
 const DAY_MS = 24 * 60 * 60 * 1000

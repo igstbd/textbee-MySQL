@@ -1,60 +1,27 @@
-import {
-  HttpException,
-  HttpStatus,
-  Injectable,
-  Logger,
-  OnModuleDestroy,
-} from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common'
+import { InjectRepository } from '@nestjs/typeorm'
 import * as bcrypt from 'bcryptjs'
-import { Redis } from 'ioredis'
-import { Model, Types } from 'mongoose'
-import { User, UserDocument } from '../users/schemas/user.schema'
+import { randomBytes } from 'node:crypto'
+import { DataSource, Repository } from 'typeorm'
+import { UserEntity } from '../database/entities/user.entity'
+import { EmailVerificationEntity } from '../database/entities/email-verification.entity'
+import { PasswordResetEntity } from '../database/entities/password-reset.entity'
+import { EmailHistoryEntity } from '../database/entities/email-history.entity'
+import { EmailSuppressionEntity } from '../database/entities/mail.entity'
 import { UserRole } from '../users/user-roles.enum'
 import { AuthService } from './auth.service'
-import { ApiKey } from './schemas/api-key.schema'
-import { ApiKeyTombstone } from './schemas/api-key-tombstone.schema'
-import {
-  EmailVerification,
-  EmailVerificationDocument,
-} from './schemas/email-verification.schema'
-import {
-  PasswordReset,
-  PasswordResetDocument,
-} from './schemas/password-reset.schema'
-import {
-  EmailHistory,
-  EmailHistoryDocument,
-} from './schemas/email-history.schema'
-import {
-  EmailSuppression,
-  EmailSuppressionDocument,
-} from '../mail/schemas/email-suppression.schema'
-import { Device } from '../gateway/schemas/device.schema'
-import { DeviceTombstone } from '../gateway/schemas/device-tombstone.schema'
-import { SMS } from '../gateway/schemas/sms.schema'
-import { SMSBatch } from '../gateway/schemas/sms-batch.schema'
-import { WebhookSubscription } from '../webhook/schemas/webhook-subscription.schema'
-import { Subscription } from '../billing/schemas/subscription.schema'
-import { CheckoutSession } from '../billing/schemas/checkout-session.schema'
-import { CheckoutAttempt } from '../billing/schemas/checkout-attempt.schema'
 
 export type CorrectEmailIneligibleReason =
-  | 'verified'
-  | 'has_activity'
-  | 'not_available'
+  'verified' | 'has_activity' | 'not_available'
 
 export type CorrectEmailEligibility =
-  | { eligible: true }
-  | { eligible: false; reason: CorrectEmailIneligibleReason }
+  { eligible: true } | { eligible: false; reason: CorrectEmailIneligibleReason }
+type IdLike = string | { toString(): string }
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_ATTEMPTS_PER_DAY = 10
 const MAX_CHANGES_PER_DAY = 3
 // Counts one attempt and starts the 24 hour window on the first one.
-const COUNT_ATTEMPT =
-  "local n = redis.call('incr', KEYS[1]) if redis.call('ttl', KEYS[1]) < 0 then redis.call('expire', KEYS[1], ARGV[1]) end return n"
-
 const fail = (error: string, status: HttpStatus) =>
   new HttpException({ error }, status)
 
@@ -78,56 +45,27 @@ const IN_USE = () =>
 
 // Lets an unverified account with no activity fix a mistyped email.
 @Injectable()
-export class EmailCorrectionService implements OnModuleDestroy {
+export class EmailCorrectionService {
   private readonly logger = new Logger(EmailCorrectionService.name)
-  private redis?: Redis
 
   constructor(
-    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
-    @InjectModel(EmailHistory.name)
-    private readonly emailHistoryModel: Model<EmailHistoryDocument>,
-    @InjectModel(EmailSuppression.name)
-    private readonly suppressionModel: Model<EmailSuppressionDocument>,
-    @InjectModel(EmailVerification.name)
-    private readonly emailVerificationModel: Model<EmailVerificationDocument>,
-    @InjectModel(PasswordReset.name)
-    private readonly passwordResetModel: Model<PasswordResetDocument>,
-    @InjectModel(Device.name) private readonly deviceModel: Model<unknown>,
-    @InjectModel(ApiKey.name) private readonly apiKeyModel: Model<unknown>,
-    @InjectModel(SMS.name) private readonly smsModel: Model<unknown>,
-    @InjectModel(SMSBatch.name) private readonly smsBatchModel: Model<unknown>,
-    @InjectModel(WebhookSubscription.name)
-    private readonly webhookSubscriptionModel: Model<unknown>,
-    @InjectModel(Subscription.name)
-    private readonly subscriptionModel: Model<unknown>,
-    @InjectModel(CheckoutSession.name)
-    private readonly checkoutSessionModel: Model<unknown>,
-    @InjectModel(CheckoutAttempt.name)
-    private readonly checkoutAttemptModel: Model<unknown>,
-    @InjectModel(DeviceTombstone.name)
-    private readonly deviceTombstoneModel: Model<unknown>,
-    @InjectModel(ApiKeyTombstone.name)
-    private readonly apiKeyTombstoneModel: Model<unknown>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
+    @InjectRepository(EmailHistoryEntity)
+    private readonly emailHistoryRepository: Repository<EmailHistoryEntity>,
+    @InjectRepository(EmailSuppressionEntity)
+    private readonly suppressionRepository: Repository<EmailSuppressionEntity>,
+    @InjectRepository(EmailVerificationEntity)
+    private readonly emailVerificationRepository: Repository<EmailVerificationEntity>,
+    @InjectRepository(PasswordResetEntity)
+    private readonly passwordResetRepository: Repository<PasswordResetEntity>,
     private readonly authService: AuthService,
+    private readonly dataSource: DataSource,
   ) {}
-
-  /** Same Redis the queues use, connected on first use. */
-  protected redisClient(): Redis | null {
-    if (!process.env.REDIS_URL) return null
-    this.redis ??= new Redis(process.env.REDIS_URL, {
-      maxRetriesPerRequest: 1,
-      protocol: 2,
-    })
-    return this.redis
-  }
-
-  async onModuleDestroy() {
-    await this.redis?.quit().catch(() => undefined)
-  }
 
   async eligibility(request: {
     apiKey?: unknown
-    user: { _id: Types.ObjectId | string }
+    user: { _id: IdLike }
   }): Promise<CorrectEmailEligibility> {
     if (request.apiKey) return { eligible: false, reason: 'not_available' }
     const user = await this.loadUser(request.user._id)
@@ -136,11 +74,14 @@ export class EmailCorrectionService implements OnModuleDestroy {
   }
 
   async correctEmail(
-    request: { apiKey?: unknown; user: { _id: Types.ObjectId | string } },
+    request: { apiKey?: unknown; user: { _id: IdLike } },
     body: { newEmail?: unknown; currentPassword?: unknown },
   ): Promise<{ message: string; email: string; sent: boolean }> {
     if (request.apiKey) {
-      throw fail('Use the dashboard to change your email.', HttpStatus.FORBIDDEN)
+      throw fail(
+        'Use the dashboard to change your email.',
+        HttpStatus.FORBIDDEN,
+      )
     }
 
     const { newEmail: rawEmail, currentPassword } = body ?? {}
@@ -174,9 +115,9 @@ export class EmailCorrectionService implements OnModuleDestroy {
       throw TOO_MANY()
     }
 
-    if (await this.userModel.exists({ email: newEmail })) throw IN_USE()
+    if (await this.userRepository.existsBy({ email: newEmail })) throw IN_USE()
 
-    if (await this.suppressionModel.exists({ email: newEmail })) {
+    if (await this.suppressionRepository.existsBy({ email: newEmail })) {
       throw fail(
         'We cannot deliver email to this address. Use a different email.',
         HttpStatus.BAD_REQUEST,
@@ -185,18 +126,23 @@ export class EmailCorrectionService implements OnModuleDestroy {
 
     // The history row claims a daily slot and makes older links without an address stale.
     const now = new Date()
-    const history = await this.emailHistoryModel.create({
-      user: user._id,
-      oldEmail: user.email,
-      newEmail,
-      source: 'user',
-      reason: 'unverified-correction',
-      oldEmailVerifiedAt: null,
-      changedAt: now,
-    })
+    const history = await this.emailHistoryRepository.save(
+      this.emailHistoryRepository.create({
+        _id: randomBytes(12).toString('hex'),
+        user: user._id,
+        oldEmail: user.email,
+        newEmail,
+        source: 'user',
+        reason: 'unverified-correction',
+        oldEmailVerifiedAt: null,
+        changedAt: now,
+      }),
+    )
     const release = () =>
-      this.emailHistoryModel.deleteOne({ _id: history._id }).catch((e) => {
-        this.logger.error(`Failed to remove email history row: ${e?.message ?? e}`)
+      this.emailHistoryRepository.delete({ _id: history._id }).catch((e) => {
+        this.logger.error(
+          `Failed to remove email history row: ${e?.message ?? e}`,
+        )
       })
 
     let matched: number
@@ -205,27 +151,36 @@ export class EmailCorrectionService implements OnModuleDestroy {
         throw TOO_MANY()
       }
 
-      const open = { user: user._id, expiresAt: { $gt: now } }
       await Promise.all([
-        this.emailVerificationModel.updateMany(open, {
-          $set: { expiresAt: now },
-        }),
-        this.passwordResetModel.updateMany(open, { $set: { expiresAt: now } }),
+        this.emailVerificationRepository
+          .createQueryBuilder()
+          .update()
+          .set({ expiresAt: now })
+          .where('user = :user AND expiresAt > :now', { user: user._id, now })
+          .execute(),
+        this.passwordResetRepository
+          .createQueryBuilder()
+          .update()
+          .set({ expiresAt: now })
+          .where('user = :user AND expiresAt > :now', { user: user._id, now })
+          .execute(),
       ])
 
-      const result = await this.userModel.updateOne(
-        {
-          _id: user._id,
+      const result = await this.userRepository
+        .createQueryBuilder()
+        .update()
+        .set({ email: newEmail })
+        .where('_id = :id AND email = :email', {
+          id: user._id,
           email: user.email,
-          emailVerifiedAt: null,
-          emailVerificationWaivedAt: null,
-        },
-        { $set: { email: newEmail } },
-      )
-      matched = result.matchedCount
+        })
+        .andWhere('emailVerifiedAt IS NULL')
+        .andWhere('emailVerificationWaivedAt IS NULL')
+        .execute()
+      matched = result.affected ?? 0
     } catch (e) {
       await release()
-      if (e?.code === 11000) throw IN_USE()
+      if (e?.code === 'ER_DUP_ENTRY' || e?.code === 11000) throw IN_USE()
       throw e
     }
     if (matched === 0) {
@@ -266,26 +221,31 @@ export class EmailCorrectionService implements OnModuleDestroy {
     }
   }
 
-  private countRecentChanges(userId: Types.ObjectId) {
-    return this.emailHistoryModel.countDocuments({
-      user: userId,
-      source: 'user',
-      changedAt: { $gte: new Date(Date.now() - DAY_MS) },
-    })
+  private countRecentChanges(userId: string) {
+    return this.emailHistoryRepository
+      .createQueryBuilder('history')
+      .where('history.user = :user', { user: userId })
+      .andWhere('history.source = :source', { source: 'user' })
+      .andWhere('history.changedAt >= :since', {
+        since: new Date(Date.now() - DAY_MS),
+      })
+      .getCount()
   }
 
-  private loadUser(userId: Types.ObjectId | string) {
-    return this.userModel
-      .findOne({ _id: userId })
-      .select('+password +emailVerificationWaivedAt')
-      .lean<User & { _id: Types.ObjectId }>()
+  private loadUser(userId: IdLike) {
+    return this.userRepository
+      .createQueryBuilder('user')
+      .addSelect(['user.password', 'user.emailVerificationWaivedAt'])
+      .where('user._id = :id', { id: String(userId) })
+      .getOne()
   }
 
   private async ineligibleReason(
-    user: (User & { _id: Types.ObjectId }) | null,
+    user: UserEntity | null,
   ): Promise<CorrectEmailIneligibleReason | null> {
     if (!user) return 'not_available'
-    if (user.emailVerifiedAt || user.emailVerificationWaivedAt) return 'verified'
+    if (user.emailVerifiedAt || user.emailVerificationWaivedAt)
+      return 'verified'
     const meta = (user.meta ?? {}) as Record<string, unknown>
     if (
       !user.password ||
@@ -301,46 +261,55 @@ export class EmailCorrectionService implements OnModuleDestroy {
     return (await this.hasActivity(user._id)) ? 'has_activity' : null
   }
 
-  // Resolves true on the first collection with a row, without waiting for the rest.
-  private hasActivity(userId: Types.ObjectId): Promise<boolean> {
-    const checks: Array<[Model<unknown>, string]> = [
-      [this.deviceModel, 'user'],
-      [this.apiKeyModel, 'user'],
-      [this.smsModel, 'user'],
-      [this.smsBatchModel, 'user'],
-      [this.webhookSubscriptionModel, 'user'],
-      [this.subscriptionModel, 'user'],
-      [this.checkoutSessionModel, 'user'],
-      [this.checkoutAttemptModel, 'user'],
-      [this.deviceTombstoneModel, 'userId'],
-      [this.apiKeyTombstoneModel, 'userId'],
-    ]
-    return new Promise((resolve, reject) => {
-      let pending = checks.length
-      for (const [model, field] of checks) {
-        Promise.resolve(model.exists({ [field]: userId })).then((found) => {
-          if (found) resolve(true)
-          else if (--pending === 0) resolve(false)
-        }, reject)
-      }
-    })
+  // Account activity is spread across the tables owned by other domains.
+  private async hasActivity(userId: string): Promise<boolean> {
+    const checks = [
+      ['devices', 'user_id'],
+      ['api_keys', 'user'],
+      ['sms', 'user_id'],
+      ['sms_batches', 'user_id'],
+      ['webhook_subscriptions', 'user_id'],
+      ['subscriptions', 'user_id'],
+      ['checkout_sessions', 'user_id'],
+      ['checkout_attempts', 'user_id'],
+      ['device_tombstones', 'user_id'],
+      ['api_key_tombstones', 'user_id'],
+    ] as const
+    const predicates = checks
+      .map(
+        ([table, column]) =>
+          `EXISTS (SELECT 1 FROM ${table} WHERE ${column} = ? LIMIT 1)`,
+      )
+      .join(' OR ')
+    const rows = (await this.dataSource.query(
+      `SELECT (${predicates}) AS has_activity`,
+      checks.map(() => userId),
+    )) as Array<{ has_activity: number | boolean }>
+    return Boolean(Number(rows[0]?.has_activity))
   }
 
-  // Returns the attempt number in the current window, or 0 when Redis is unavailable.
-  private async countAttempt(userId: Types.ObjectId | string): Promise<number> {
-    try {
-      const redis = this.redisClient()
-      if (!redis) return 0
-      const count = await redis.eval(
-        COUNT_ATTEMPT,
-        1,
-        `correct-email:attempts:${userId}`,
-        DAY_MS / 1000,
-      )
-      return Number(count)
-    } catch (e) {
-      this.logger.warn(`Email change attempt count skipped: ${e?.message ?? e}`)
-      return 0
+  // The expiry starts with the first attempt and resets after 24 hours.
+  private async countAttempt(userId: IdLike): Promise<number> {
+    const expiresInUs = DAY_MS * 1000
+    await this.dataSource.query(
+      `INSERT INTO email_correction_attempts (user_id, attempts, expires_at)
+       VALUES (?, 1, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MICROSECOND))
+       ON DUPLICATE KEY UPDATE
+         attempts = IF(expires_at <= UTC_TIMESTAMP(3), 1, attempts + 1),
+         expires_at = IF(
+           expires_at <= UTC_TIMESTAMP(3),
+           DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MICROSECOND),
+           expires_at
+         )`,
+      [String(userId), expiresInUs, expiresInUs],
+    )
+    const rows = (await this.dataSource.query(
+      'SELECT attempts FROM email_correction_attempts WHERE user_id = ?',
+      [String(userId)],
+    )) as Array<{ attempts: number | string }>
+    if (!rows[0]) {
+      throw new Error('Email correction attempt counter was not saved')
     }
+    return Number(rows[0].attempts)
   }
 }

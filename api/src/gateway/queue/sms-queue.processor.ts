@@ -1,6 +1,4 @@
-import { Process, Processor } from '@nestjs/bull'
 import { InjectModel } from '@nestjs/mongoose'
-import { Job } from 'bull'
 import { Model } from 'mongoose'
 import * as firebaseAdmin from 'firebase-admin'
 import { Device } from '../schemas/device.schema'
@@ -8,7 +6,11 @@ import { SMS } from '../schemas/sms.schema'
 import { UsersService } from '../../users/users.service'
 import { WebhookService } from '../../webhook/webhook.service'
 import { WebhookEvent } from '../../webhook/webhook-event.enum'
-import { Logger } from '@nestjs/common'
+import { Logger, OnModuleInit } from '@nestjs/common'
+import {
+  BackgroundJobHandlerContext,
+  BackgroundQueueService,
+} from '../../database/background-queue.service'
 import {
   FCM_SEND_SKIPPED_ERROR_CODE,
   shouldSkipFcmSend,
@@ -40,19 +42,17 @@ import {
   resolveSendDelaySeconds,
 } from './dispatch-pacing'
 
-function getFcmErrorCode(error: { code?: string; message?: string } | null): string {
+function getFcmErrorCode(
+  error: { code?: string; message?: string } | null,
+): string {
   if (!error?.code) return 'FCM_DELIVERY_FAILED'
-  const code = String(error.code).toLowerCase().replace(/^messaging\//, '')
-  if (
-    code === 'registration-token-not-registered' ||
-    code === 'unregistered'
-  ) {
+  const code = String(error.code)
+    .toLowerCase()
+    .replace(/^messaging\//, '')
+  if (code === 'registration-token-not-registered' || code === 'unregistered') {
     return 'FCM_TOKEN_NOT_REGISTERED'
   }
-  if (
-    code === 'invalid-registration-token' ||
-    code === 'invalid-argument'
-  ) {
+  if (code === 'invalid-registration-token' || code === 'invalid-argument') {
     return 'FCM_INVALID_REGISTRATION_TOKEN'
   }
   if (code === 'mismatched-credential') {
@@ -64,18 +64,26 @@ function getFcmErrorCode(error: { code?: string; message?: string } | null): str
 const FCM_ACTIONABLE_MESSAGE =
   'The device token is invalid. Please open the textbee mobile app, click on the update button to resync and try again.'
 
-function getFcmErrorMessage(error: { code?: string; message?: string } | null | undefined): string {
+function getFcmErrorMessage(
+  error: { code?: string; message?: string } | null | undefined,
+): string {
   const rawPart = `FCM_DELIVERY_FAILED: ${error?.message || 'FCM delivery failed'}`
   return `${rawPart}. ${FCM_ACTIONABLE_MESSAGE}`
 }
 
 // Push outcomes only apply to messages the phone has not reported on. A failed
 // message is never pushed again, so a failed one here carries a phone report.
-const AWAITING_PHONE = { status: { $in: ['pending', 'dispatched', 'unknown'] as const } }
+const AWAITING_PHONE = {
+  status: { $in: ['pending', 'dispatched', 'unknown'] as const },
+}
 
 // A delayed wave goes to the token the device holds now, not the one it held
 // when the request was queued. Jobs queued before the deviceId key existed get it here.
-function withCurrentToken(fcmMessages: any[], deviceId: string, token?: string) {
+function withCurrentToken(
+  fcmMessages: any[],
+  deviceId: string,
+  token?: string,
+) {
   return fcmMessages.map((message) => ({
     ...message,
     ...(token ? { token } : {}),
@@ -122,11 +130,43 @@ function smsIdOf(fcmMessage: any): string | null {
 }
 
 const ADD_DISPATCH_ATTEMPT = {
-  $set: { dispatchAttempts: { $add: [{ $ifNull: ['$dispatchAttempts', 0] }, 1] } },
+  $set: {
+    dispatchAttempts: { $add: [{ $ifNull: ['$dispatchAttempts', 0] }, 1] },
+  },
 }
 
-@Processor('sms')
-export class SmsQueueProcessor {
+type SmsQueuePayload = {
+  deviceId: string
+  fcmMessages: any[]
+  smsBatchId: string
+  inDeviceBacklog?: boolean
+  backlogDelayMs?: number
+}
+
+type SmsQueueJob = { id: string; data: SmsQueuePayload }
+
+function parseSmsQueuePayload(
+  payload: Record<string, unknown>,
+): SmsQueuePayload {
+  if (
+    typeof payload.deviceId !== 'string' ||
+    typeof payload.smsBatchId !== 'string' ||
+    !Array.isArray(payload.fcmMessages)
+  ) {
+    throw new Error('Invalid SMS queue payload')
+  }
+  return {
+    deviceId: payload.deviceId,
+    smsBatchId: payload.smsBatchId,
+    fcmMessages: payload.fcmMessages,
+    ...(payload.inDeviceBacklog === true && { inDeviceBacklog: true }),
+    ...(typeof payload.backlogDelayMs === 'number' && {
+      backlogDelayMs: payload.backlogDelayMs,
+    }),
+  }
+}
+
+export class SmsQueueProcessor implements OnModuleInit {
   private readonly logger = new Logger(SmsQueueProcessor.name)
 
   constructor(
@@ -135,13 +175,24 @@ export class SmsQueueProcessor {
     private webhookService: WebhookService,
     private usersService: UsersService,
     private batchStatus: SmsBatchStatusService,
+    private readonly backgroundQueue: BackgroundQueueService,
   ) {}
 
-  @Process({
-    name: 'send-sms',
-    concurrency: 10,
-  })
-  async handleSendSms(job: Job<any>) {
+  onModuleInit(): void {
+    this.backgroundQueue.registerHandler(
+      'sms',
+      'send-sms',
+      async (payload, context: BackgroundJobHandlerContext) => {
+        await this.handleSendSms({
+          id: context.id,
+          data: parseSmsQueuePayload(payload),
+        })
+      },
+      10,
+    )
+  }
+
+  async handleSendSms(job: SmsQueueJob) {
     // this.logger.debug(`Processing send-sms job ${job.id}`)
     const { deviceId, smsBatchId } = job.data
     let pushHandedOff = false
@@ -155,7 +206,11 @@ export class SmsQueueProcessor {
         `Device or user not found for deviceId ${deviceId}, webhooks will be skipped`,
       )
     }
-    let fcmMessages = withCurrentToken(job.data.fcmMessages, deviceId, device?.fcmToken)
+    let fcmMessages = withCurrentToken(
+      job.data.fcmMessages,
+      deviceId,
+      device?.fcmToken,
+    )
     const ownership = pushOwnershipEnabled()
     const canClaim = ownership && deviceCanClaim(device as any)
     let leasedSmsIds = new Set<string>()
@@ -176,7 +231,11 @@ export class SmsQueueProcessor {
           status: { $in: ['pending', 'unknown'] },
         }
         // Rows another run or a claim already has are not pushed here
-        await this.releaseDeviceBacklog(job, device, queuedCount - fcmMessages.length)
+        await this.releaseDeviceBacklog(
+          job,
+          device,
+          queuedCount - fcmMessages.length,
+        )
         if (fcmMessages.length === 0) {
           await this.batchStatus.refresh([smsBatchId])
           return { successCount: 0, failureCount: 0, responses: [] }
@@ -286,32 +345,33 @@ export class SmsQueueProcessor {
         ...failedUpdates
           .filter((failedUpdate) => failedUpdate.outcome !== 'waiting')
           .map((failedUpdate) => ({
-          updateOne: {
-            filter: {
-              _id: failedUpdate.smsId as any,
-              ...heldByRun,
-              ...(failedUpdate.outcome === 'held' && notClaimableRow(failedAt)),
+            updateOne: {
+              filter: {
+                _id: failedUpdate.smsId as any,
+                ...heldByRun,
+                ...(failedUpdate.outcome === 'held' &&
+                  notClaimableRow(failedAt)),
+              },
+              // A pipeline, so the trail keeps its first and newest entries
+              update: [
+                literalSetStage({
+                  status: 'failed',
+                  failedAt,
+                  errorCode: failedUpdate.errorCode,
+                  errorMessage: failedUpdate.errorMessage,
+                }),
+                ADD_DISPATCH_ATTEMPT,
+                errorHistoryAppend(
+                  {
+                    code: failedUpdate.errorCode,
+                    message: failedUpdate.errorMessage,
+                    source: 'push',
+                  },
+                  failedAt,
+                ),
+              ].filter(Boolean),
             },
-            // A pipeline, so the trail keeps its first and newest entries
-            update: [
-              literalSetStage({
-                status: 'failed',
-                failedAt,
-                errorCode: failedUpdate.errorCode,
-                errorMessage: failedUpdate.errorMessage,
-              }),
-              ADD_DISPATCH_ATTEMPT,
-              errorHistoryAppend(
-                {
-                  code: failedUpdate.errorCode,
-                  message: failedUpdate.errorMessage,
-                  source: 'push',
-                },
-                failedAt,
-              ),
-            ].filter(Boolean),
-          },
-        })),
+          })),
         ...dispatchedUpdates.map((dispatchedUpdate) => ({
           updateOne: {
             // The phone may report before this write lands
@@ -370,7 +430,11 @@ export class SmsQueueProcessor {
 
       // device was loaded before the increment, so zero means this job carried
       // the account's first message.
-      if (device?.user && device.sentSMSCount === 0 && response.successCount > 0) {
+      if (
+        device?.user &&
+        device.sentSMSCount === 0 &&
+        response.successCount > 0
+      ) {
         this.usersService
           .markMilestone((device.user as any)?._id ?? device.user, 'firstSmsAt')
           .catch(() => undefined)
@@ -447,7 +511,11 @@ export class SmsQueueProcessor {
               ...(rejected ? claimableRow(failedAt) : STAMPED_CLAIMABLE),
             },
             this.keepForClaim(
-              { errorCode, errorMessage, outcome: rejected ? 'held' : 'waiting' },
+              {
+                errorCode,
+                errorMessage,
+                outcome: rejected ? 'held' : 'waiting',
+              },
               failedAt,
             ),
             { updatePipeline: true },
@@ -466,7 +534,12 @@ export class SmsQueueProcessor {
             ...(keptIds.length > 0 && rejected && notClaimableRow(failedAt)),
           },
           [
-            literalSetStage({ status: 'failed', failedAt, errorCode, errorMessage }),
+            literalSetStage({
+              status: 'failed',
+              failedAt,
+              errorCode,
+              errorMessage,
+            }),
             ADD_DISPATCH_ATTEMPT,
             errorHistoryAppend(
               { code: errorCode, message: errorMessage, source: 'push' },
@@ -549,7 +622,11 @@ export class SmsQueueProcessor {
     const versionCode = deviceVersionCode(device)
     if (versionCode > 0 && versionCode < RECOVERY_MIN_VERSION_CODE) {
       await this.smsModel.updateMany(
-        { 'metadata.pushJob': token, _id: { $in: ids } as any, ...STAMPED_CLAIMABLE },
+        {
+          'metadata.pushJob': token,
+          _id: { $in: ids } as any,
+          ...STAMPED_CLAIMABLE,
+        },
         { $set: { 'metadata.appVersionCode': versionCode } },
       )
     }
@@ -568,7 +645,10 @@ export class SmsQueueProcessor {
         .filter((message) => wonIds.has(smsIdOf(message) ?? ''))
         .map((message) =>
           leasedSmsIds.has(smsIdOf(message) ?? '')
-            ? { ...message, android: { ...message.android, ttl: PULL_PUSH_TTL_MS } }
+            ? {
+                ...message,
+                android: { ...message.android, ttl: PULL_PUSH_TTL_MS },
+              }
             : message,
         ),
     }
@@ -589,7 +669,11 @@ export class SmsQueueProcessor {
         : []),
       ADD_DISPATCH_ATTEMPT,
       errorHistoryAppend(
-        { code: failure.errorCode, message: failure.errorMessage, source: 'push' },
+        {
+          code: failure.errorCode,
+          message: failure.errorMessage,
+          source: 'push',
+        },
         at,
       ),
     ].filter(Boolean)
@@ -598,11 +682,15 @@ export class SmsQueueProcessor {
   // Messages whose push failed never reach the device, so their planned send
   // time comes off the device backlog
   private async releaseDeviceBacklog(
-    job: Job<any>,
+    job: SmsQueueJob,
     device: { smsSendDelaySeconds?: number } | null,
     failedCount: number,
   ): Promise<void> {
-    if (!job.data.inDeviceBacklog || failedCount <= 0 || !isDispatchPacingEnabled()) {
+    if (
+      !job.data.inDeviceBacklog ||
+      failedCount <= 0 ||
+      !isDispatchPacingEnabled()
+    ) {
       return
     }
     try {

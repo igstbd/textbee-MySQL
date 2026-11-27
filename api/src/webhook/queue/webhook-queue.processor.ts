@@ -1,19 +1,40 @@
-import { Process, Processor } from '@nestjs/bull'
-import { Job } from 'bull'
 import { WebhookService } from '../webhook.service'
-import { Logger } from '@nestjs/common'
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common'
+import {
+  BackgroundJobHandlerContext,
+  BackgroundQueueService,
+} from '../../database/background-queue.service'
 
-@Processor('webhook-delivery')
-export class WebhookQueueProcessor {
+@Injectable()
+export class WebhookQueueProcessor implements OnModuleInit {
   private readonly logger = new Logger(WebhookQueueProcessor.name)
 
-  constructor(private readonly webhookService: WebhookService) {}
+  constructor(
+    private readonly webhookService: WebhookService,
+    private readonly queue: BackgroundQueueService,
+  ) {}
 
-  @Process({
-    name: 'deliver-webhook',
-    concurrency: 10,
-  })
-  async handleWebhookDelivery(job: Job<{ notificationId: string }>) {
+  onModuleInit(): void {
+    this.queue.registerHandler(
+      'webhook-delivery',
+      'deliver-webhook',
+      async (payload, context: BackgroundJobHandlerContext) => {
+        if (typeof payload.notificationId !== 'string') {
+          throw new Error('Invalid webhook queue payload')
+        }
+        await this.handleWebhookDelivery({
+          id: context.id,
+          data: { notificationId: payload.notificationId },
+        })
+      },
+      10,
+    )
+  }
+
+  async handleWebhookDelivery(job: {
+    id: string
+    data: { notificationId: string }
+  }) {
     // this.logger.debug(`Processing webhook delivery job ${job.id} for notification ${job.data.notificationId}`)
 
     try {

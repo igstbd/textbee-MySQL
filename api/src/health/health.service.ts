@@ -1,9 +1,6 @@
 import { Injectable } from '@nestjs/common'
-import { getQueueToken } from '@nestjs/bull'
-import { ModuleRef } from '@nestjs/core'
-import { InjectConnection } from '@nestjs/mongoose'
-import { Queue } from 'bull'
-import { Connection } from 'mongoose'
+import { DataSource } from 'typeorm'
+import { BackgroundQueueService } from '../database/background-queue.service'
 
 export const PROBE_TIMEOUT_MS = 5_000
 
@@ -11,8 +8,8 @@ export type DependencyState = 'ok' | 'error'
 
 export interface HealthResult {
   status: 'ok' | 'error'
-  mongo: DependencyState
-  redis: DependencyState
+  mysql: DependencyState
+  queue: DependencyState
 }
 
 export function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
@@ -29,33 +26,41 @@ export function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
 @Injectable()
 export class HealthService {
   constructor(
-    @InjectConnection() private readonly connection: Connection,
-    private readonly moduleRef: ModuleRef,
+    private readonly dataSource: DataSource,
+    private readonly backgroundQueue: BackgroundQueueService,
   ) {}
 
   async check(): Promise<HealthResult> {
-    const [mongo, redis] = await Promise.all([this.probeMongo(), this.probeRedis()])
+    const [mysql, queue] = await Promise.all([
+      this.probeMysql(),
+      this.probeQueue(),
+    ])
     return {
-      status: mongo === 'ok' && redis === 'ok' ? 'ok' : 'error',
-      mongo,
-      redis,
+      status: mysql === 'ok' && queue === 'ok' ? 'ok' : 'error',
+      mysql,
+      queue,
     }
   }
 
-  private async probeMongo(): Promise<DependencyState> {
+  private async probeMysql(): Promise<DependencyState> {
     try {
-      await withTimeout(this.connection.db.admin().ping(), 'mongo')
+      await withTimeout(this.dataSource.query('SELECT 1'), 'mysql')
       return 'ok'
     } catch {
       return 'error'
     }
   }
 
-  private async probeRedis(): Promise<DependencyState> {
+  private async probeQueue(): Promise<DependencyState> {
     try {
-      // The sms queue's own connection, registered by the gateway module.
-      const queue = this.moduleRef.get<Queue>(getQueueToken('sms'), { strict: false })
-      await withTimeout(queue.client.ping(), 'redis')
+      await withTimeout(
+        this.backgroundQueue.queueSnapshots([
+          'sms',
+          'webhook-delivery',
+          'billing-notifications',
+        ]),
+        'mysql queue',
+      )
       return 'ok'
     } catch {
       return 'error'

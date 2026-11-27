@@ -21,14 +21,13 @@ import { Request, Response, NextFunction } from 'express'
 import { ScheduleModule } from '@nestjs/schedule'
 import { BillingModule } from './billing/billing.module'
 import { ConfigModule, ConfigService } from '@nestjs/config'
-import { BullModule } from '@nestjs/bull'
 import { SupportModule } from './support/support.module'
 import { AnalyticsModule } from './analytics/analytics.module'
 import { NotificationsModule } from './notifications/notifications.module'
 import { EventEmitterModule } from '@nestjs/event-emitter'
 import { HealthModule } from './health/health.module'
 import { TypeOrmModule } from '@nestjs/typeorm'
-import { BackgroundJobEntity } from './database/entities/background-job.entity'
+import { BackgroundQueueModule } from './database/background-queue.module'
 
 @Injectable()
 export class LoggerMiddleware implements NestMiddleware {
@@ -65,7 +64,7 @@ export class LoggerMiddleware implements NestMiddleware {
         }
       },
     }),
-    TypeOrmModule.forFeature([BackgroundJobEntity]),
+    BackgroundQueueModule,
     EventEmitterModule.forRoot(),
     ThrottlerModule.forRoot([
       {
@@ -74,15 +73,6 @@ export class LoggerMiddleware implements NestMiddleware {
       },
     ]),
     ScheduleModule.forRoot(),
-    BullModule.forRootAsync({
-      imports: [ConfigModule],
-      inject: [ConfigService],
-      useFactory: async (configService: ConfigService) => {
-        return {
-          redis: configService.get('REDIS_URL'),
-        }
-      },
-    }),
     AuthModule,
     UsersModule,
     GatewayModule,

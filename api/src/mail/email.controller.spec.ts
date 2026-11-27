@@ -1,11 +1,10 @@
-import { Types } from 'mongoose'
 import { EmailController } from './email.controller'
 import { signLink } from './email-render'
 
 describe('EmailController', () => {
   const secret = 'link-secret'
   const env = { ...process.env }
-  const userId = new Types.ObjectId()
+  const userId = '507f1f77bcf86cd799439011'
   const token = () => signLink(secret, 'unsubscribe', String(userId), 0)
 
   const response = () => {
@@ -16,16 +15,18 @@ describe('EmailController', () => {
     return res
   }
 
-  let userModel: { updateOne: jest.Mock }
+  let userModel: { update: jest.Mock }
   let sesEvents: { handle: jest.Mock }
   let controller: EmailController
 
   beforeEach(() => {
     process.env = { ...env, EMAIL_LINK_SECRET: secret }
-    userModel = { updateOne: jest.fn().mockResolvedValue({}) }
+    userModel = { update: jest.fn().mockResolvedValue({}) }
     sesEvents = { handle: jest.fn().mockResolvedValue('ok') }
     controller = new EmailController(userModel as any, sesEvents as any)
-    jest.spyOn((controller as any).logger, 'log').mockImplementation(() => undefined)
+    jest
+      .spyOn((controller as any).logger, 'log')
+      .mockImplementation(() => undefined)
   })
   afterAll(() => {
     process.env = env
@@ -41,18 +42,22 @@ describe('EmailController', () => {
     expect(html).toContain('Unsubscribe from textbee product emails?')
     expect(html).toContain('method="post"')
     expect(html).toContain('billing still arrive')
-    expect(userModel.updateOne).not.toHaveBeenCalled()
+    expect(userModel.update).not.toHaveBeenCalled()
   })
 
   it('turns product emails off on POST, including one-click', async () => {
     const res = response()
 
-    await controller.unsubscribe(token(), { 'List-Unsubscribe': 'One-Click' }, res)
+    await controller.unsubscribe(
+      token(),
+      { 'List-Unsubscribe': 'One-Click' },
+      res,
+    )
 
-    const [filter, update] = userModel.updateOne.mock.calls[0]
+    const [filter, update] = userModel.update.mock.calls[0]
     expect(filter).toEqual({ _id: userId })
-    expect(update.$set.emailPreferences.productEmails).toBe(false)
-    expect(update.$set.emailPreferences.changedAt).toBeInstanceOf(Date)
+    expect(update.emailPreferences.productEmails).toBe(false)
+    expect(update.emailPreferences.changedAt).toBeInstanceOf(Date)
     expect(res.send.mock.calls[0][0]).toContain('Subscribe again')
     expect(res.send.mock.calls[0][0]).toContain('action="resubscribe?t=')
   })
@@ -62,7 +67,9 @@ describe('EmailController', () => {
 
     await controller.resubscribe(token(), {}, res)
 
-    expect(userModel.updateOne.mock.calls[0][1].$set.emailPreferences.productEmails).toBe(true)
+    expect(
+      userModel.update.mock.calls[0][1].emailPreferences.productEmails,
+    ).toBe(true)
     expect(res.status).toHaveBeenCalledWith(200)
   })
 
@@ -78,7 +85,7 @@ describe('EmailController', () => {
 
     expect(res.status).toHaveBeenCalledWith(400)
     expect(res.send.mock.calls[0][0]).toContain('support@textbee.dev')
-    expect(userModel.updateOne).not.toHaveBeenCalled()
+    expect(userModel.update).not.toHaveBeenCalled()
   })
 
   it('marks every page as uncacheable and keeps the token out of referrers', () => {
@@ -87,7 +94,10 @@ describe('EmailController', () => {
     controller.unsubscribePage(token(), res)
 
     expect(res.set).toHaveBeenCalledWith(
-      expect.objectContaining({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }),
+      expect.objectContaining({
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+      }),
     )
   })
 

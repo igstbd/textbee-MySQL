@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Logger, Post, Query, Res } from '@nestjs/common'
 import { ApiExcludeController } from '@nestjs/swagger'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model, Types } from 'mongoose'
+import { InjectRepository } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
 import { Response } from 'express'
 import { verifyLink } from './email-render'
 import { emailLinkSecret } from './email-links'
@@ -12,7 +12,7 @@ import {
   unsubscribedPage,
 } from './email-pages'
 import { SesEventsService } from './ses-events.service'
-import { User, UserDocument } from '../users/schemas/user.schema'
+import { UserEntity } from '../database/entities/user.entity'
 
 const sendPage = (res: Response, status: number, html: string) =>
   res
@@ -34,24 +34,27 @@ export class EmailController {
   private readonly logger = new Logger(EmailController.name)
 
   constructor(
-    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
     private readonly sesEventsService: SesEventsService,
   ) {}
 
-  private userIdFrom(token: unknown): Types.ObjectId | null {
+  private userIdFrom(token: unknown): string | null {
     const secret = emailLinkSecret()
     const id = secret
       ? verifyLink(secret, token, 'unsubscribe', Math.floor(Date.now() / 1000))
       : null
-    return id && /^[0-9a-f]{24}$/.test(id) ? new Types.ObjectId(id) : null
+    return id && /^[0-9a-f]{24}$/i.test(id) ? id.toLowerCase() : null
   }
 
-  private async setProductEmails(userId: Types.ObjectId, productEmails: boolean) {
-    await this.userModel.updateOne(
+  private async setProductEmails(userId: string, productEmails: boolean) {
+    await this.userRepository.update(
       { _id: userId },
-      { $set: { emailPreferences: { productEmails, changedAt: new Date() } } },
+      { emailPreferences: { productEmails, changedAt: new Date() } },
     )
-    this.logger.log(`Product emails ${productEmails ? 'on' : 'off'} for user ${userId}`)
+    this.logger.log(
+      `Product emails ${productEmails ? 'on' : 'off'} for user ${userId}`,
+    )
   }
 
   // Asks first: link scanners open links, so a GET never changes anything.
@@ -63,7 +66,11 @@ export class EmailController {
 
   // Also serves one-click unsubscribe from mail clients.
   @Post('unsubscribe')
-  async unsubscribe(@Query('t') t: string, @Body() body: any, @Res() res: Response) {
+  async unsubscribe(
+    @Query('t') t: string,
+    @Body() body: any,
+    @Res() res: Response,
+  ) {
     const token = t ?? body?.t
     const userId = this.userIdFrom(token)
     if (!userId) return sendPage(res, 400, invalidLinkPage())
@@ -72,7 +79,11 @@ export class EmailController {
   }
 
   @Post('resubscribe')
-  async resubscribe(@Query('t') t: string, @Body() body: any, @Res() res: Response) {
+  async resubscribe(
+    @Query('t') t: string,
+    @Body() body: any,
+    @Res() res: Response,
+  ) {
     const userId = this.userIdFrom(t ?? body?.t)
     if (!userId) return sendPage(res, 400, invalidLinkPage())
     await this.setProductEmails(userId, true)

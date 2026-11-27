@@ -1,15 +1,15 @@
 import { HttpException, HttpStatus } from '@nestjs/common'
-import { Types } from 'mongoose'
+import { isDatabaseId } from '../database/id'
 
 // Keyset pagination cursor: position after the last returned message.
 // base64url of { t: createdAt ISO, i: _id hex }. Opaque to clients.
 export interface MessageCursor {
   createdAt: Date
-  id: Types.ObjectId
+  id: string
 }
 
-export function encodeCursor(createdAt: Date, id: Types.ObjectId): string {
-  const payload = JSON.stringify({ t: createdAt.toISOString(), i: id.toHexString() })
+export function encodeCursor(createdAt: Date, id: string): string {
+  const payload = JSON.stringify({ t: createdAt.toISOString(), i: id })
   return Buffer.from(payload, 'utf8').toString('base64url')
 }
 
@@ -30,6 +30,6 @@ export function decodeCursor(raw: unknown): MessageCursor {
   if (typeof parsed?.t !== 'string' || typeof parsed?.i !== 'string') fail()
   const createdAt = new Date(parsed.t)
   if (Number.isNaN(createdAt.getTime())) fail()
-  if (!Types.ObjectId.isValid(parsed.i)) fail()
-  return { createdAt, id: new Types.ObjectId(parsed.i) }
+  if (!isDatabaseId(parsed.i)) fail()
+  return { createdAt, id: parsed.i.toLowerCase() }
 }

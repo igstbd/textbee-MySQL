@@ -1,22 +1,21 @@
 import { Injectable, Logger } from '@nestjs/common'
-import { InjectQueue } from '@nestjs/bull'
-import { Job, Queue } from 'bull'
 import { ConfigService } from '@nestjs/config'
 import { Message } from 'firebase-admin/messaging'
+import { BackgroundJobEntity } from '../../database/entities/background-job.entity'
+import { BackgroundQueueService } from '../../database/background-queue.service'
 import {
   DEFAULT_BULK_DISPATCH_MAX_SPREAD_HOURS,
   DEFAULT_BULK_DISPATCH_WINDOW,
   DispatchPlan,
   planDispatchWaves,
 } from './dispatch-pacing'
-import { SEND_JOB_TIMEOUT_MS } from './send-timeout'
 
 // Enqueue failure that keeps the original message and lists the waves a
 // worker had already picked up, so they could not be rolled back
 export class EnqueueFailedError extends Error {
   constructor(
     cause: Error,
-    readonly keptJobs: Job[],
+    readonly keptJobs: BackgroundJobEntity[],
   ) {
     super(cause?.message)
     this.name = 'EnqueueFailedError'
@@ -24,7 +23,7 @@ export class EnqueueFailedError extends Error {
 }
 
 // Jobs still queued after a failed enqueue, empty for any other error
-export function jobsKeptAfter(error: unknown): Job[] {
+export function jobsKeptAfter(error: unknown): BackgroundJobEntity[] {
   return error instanceof EnqueueFailedError ? error.keptJobs : []
 }
 
@@ -38,10 +37,14 @@ export class SmsQueueService {
   private readonly bulkDispatchMaxSpreadMs: number
 
   constructor(
-    @InjectQueue('sms') private readonly smsQueue: Queue,
+    private readonly queue: BackgroundQueueService,
     private readonly configService: ConfigService,
   ) {
-    this.useSmsQueue = this.configService.get<boolean>('USE_SMS_QUEUE', false)
+    const queueSetting = this.configService.get<boolean | string>(
+      'USE_SMS_QUEUE',
+      false,
+    )
+    this.useSmsQueue = queueSetting === true || queueSetting === 'true'
     this.maxSmsBatchSize = this.configService.get<number>(
       'MAX_SMS_BATCH_SIZE',
       100,
@@ -102,7 +105,8 @@ export class SmsQueueService {
     return planDispatchWaves(messageCount, {
       waveSize: this.dispatchWaveSize(),
       sendDelaySeconds,
-      baseDelayMs: this.resolveBaseDelayMs(delayMs) + Math.max(0, pacingDelayMs),
+      baseDelayMs:
+        this.resolveBaseDelayMs(delayMs) + Math.max(0, pacingDelayMs),
     })
   }
 
@@ -111,9 +115,11 @@ export class SmsQueueService {
    * a worker cannot be removed; those are left alone. Returns the jobs that
    * were removed.
    */
-  async removeJobs(jobs: Job[]): Promise<Job[]> {
-    const results = await Promise.allSettled(jobs.map((job) => job.remove()))
-    return jobs.filter((_, i) => results[i].status === 'fulfilled')
+  async removeJobs(
+    jobs: BackgroundJobEntity[],
+  ): Promise<BackgroundJobEntity[]> {
+    const removed = new Set(await this.queue.cancelWaitingJobs(jobs))
+    return jobs.filter((job) => removed.has(job.id))
   }
 
   /**
@@ -135,9 +141,10 @@ export class SmsQueueService {
       sendDelaySeconds,
     ),
     backlogDelayMs = 0,
-  ): Promise<Job[]> {
+  ): Promise<BackgroundJobEntity[]> {
     // Time from the first wave to the end, so a backlog wait does not count
-    const firstWaveMs = plan.waves[0]?.delayMs ?? this.resolveBaseDelayMs(delayMs)
+    const firstWaveMs =
+      plan.waves[0]?.delayMs ?? this.resolveBaseDelayMs(delayMs)
     const pacedDurationMs = plan.projectedCompletionMs - firstWaveMs
     if (pacedDurationMs > this.bulkDispatchMaxSpreadMs) {
       this.logger.warn(
@@ -145,29 +152,28 @@ export class SmsQueueService {
       )
     }
 
-    const added: Job[] = []
+    const added: BackgroundJobEntity[] = []
     try {
-      for (const wave of plan.waves) {
-        const job = await this.smsQueue.add(
+      for (const [waveIndex, wave] of plan.waves.entries()) {
+        const job = await this.queue.enqueue(
+          'sms',
           'send-sms',
           {
             deviceId,
             fcmMessages: fcmMessages.slice(wave.start, wave.end),
             smsBatchId,
             // Lets the processor give back the time of failed pushes
-            ...(backlogDelayMs > 0 && { inDeviceBacklog: true, backlogDelayMs }),
+            ...(backlogDelayMs > 0 && {
+              inDeviceBacklog: true,
+              backlogDelayMs,
+            }),
           },
           {
+            jobId: `${smsBatchId}:wave:${waveIndex}`,
             priority: 1, // TODO: Make this dynamic based on users subscription plan
             attempts: 1,
-            delay: wave.delayMs,
-            timeout: SEND_JOB_TIMEOUT_MS,
-            backoff: {
-              type: 'exponential',
-              delay: 5000, // 5 seconds
-            },
-            removeOnComplete: { age: 24 * 3600 }, // 24 hours
-            removeOnFail: { age: 72 * 3600 }, // 72 hours
+            delayMs: wave.delayMs,
+            backoffMs: 5000,
           },
         )
         added.push(job)

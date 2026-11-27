@@ -43,7 +43,9 @@ describe('SmsQueueProcessor.handleSendSms', () => {
 
     mockDeviceModel.findById.mockReturnValue({
       populate: () => ({
-        exec: jest.fn().mockResolvedValue({ _id: deviceId, user: { _id: userId } }),
+        exec: jest
+          .fn()
+          .mockResolvedValue({ _id: deviceId, user: { _id: userId } }),
       }),
     })
     mockDeviceModel.findByIdAndUpdate.mockReturnValue({
@@ -61,6 +63,7 @@ describe('SmsQueueProcessor.handleSendSms', () => {
       mockWebhookService as any,
       mockUsersService as any,
       mockBatchStatus as any,
+      { registerHandler: jest.fn() } as any,
     )
   })
 
@@ -88,7 +91,10 @@ describe('SmsQueueProcessor.handleSendSms', () => {
     expect(writes).toEqual([
       {
         updateOne: {
-          filter: { _id: 'sms-1', status: { $in: ['pending', 'dispatched', 'unknown'] } },
+          filter: {
+            _id: 'sms-1',
+            status: { $in: ['pending', 'dispatched', 'unknown'] },
+          },
           update: {
             $unset: { errorMessage: '' },
             $set: {
@@ -137,7 +143,9 @@ describe('SmsQueueProcessor.handleSendSms', () => {
     )
     // A phone report the push lost to is never overwritten
     expect(writes[0].updateOne.filter).toEqual(
-      expect.objectContaining({ status: { $in: ['pending', 'dispatched', 'unknown'] } }),
+      expect.objectContaining({
+        status: { $in: ['pending', 'dispatched', 'unknown'] },
+      }),
     )
     // The batch is recalculated from its messages after they are written
     expect(mockBatchStatus.refresh).toHaveBeenCalledWith([smsBatchId])
@@ -221,7 +229,9 @@ describe('SmsQueueProcessor.handleSendSms', () => {
     expect(response.successCount).toBe(1)
     const [writes] = mockSmsModel.bulkWrite.mock.calls[0]
     // A phone report that landed first is not overwritten
-    expect(writes[0].updateOne.filter.status).toEqual({ $in: ['pending', 'dispatched', 'unknown'] })
+    expect(writes[0].updateOne.filter.status).toEqual({
+      $in: ['pending', 'dispatched', 'unknown'],
+    })
     // The skip path fakes a message id, so it must not be stored as one
     expect(writes[0].updateOne.update.$set).toEqual({
       status: 'dispatched',
@@ -314,7 +324,9 @@ describe('SmsQueueProcessor.handleSendSms', () => {
       jest.spyOn(firebaseAdmin.messaging(), 'sendEach').mockResolvedValueOnce({
         successCount: 0,
         failureCount: 1,
-        responses: [{ success: false, error: { code: 'messaging/internal-error' } }],
+        responses: [
+          { success: false, error: { code: 'messaging/internal-error' } },
+        ],
       } as any)
 
       await processor.handleSendSms(backlogJob)
@@ -327,7 +339,9 @@ describe('SmsQueueProcessor.handleSendSms', () => {
       jest.spyOn(firebaseAdmin.messaging(), 'sendEach').mockResolvedValueOnce({
         successCount: 0,
         failureCount: 1,
-        responses: [{ success: false, error: { code: 'messaging/internal-error' } }],
+        responses: [
+          { success: false, error: { code: 'messaging/internal-error' } },
+        ],
       } as any)
 
       await processor.handleSendSms({
@@ -367,7 +381,9 @@ describe('SmsQueueProcessor.handleSendSms', () => {
         .spyOn(firebaseAdmin.messaging(), 'sendEach')
         .mockRejectedValueOnce(new Error('fcm down'))
 
-      await expect(processor.handleSendSms(backlogJob)).rejects.toThrow('fcm down')
+      await expect(processor.handleSendSms(backlogJob)).rejects.toThrow(
+        'fcm down',
+      )
 
       expectReleased(5_000)
     })
@@ -400,7 +416,9 @@ describe('SmsQueueProcessor.handleSendSms', () => {
         .spyOn(firebaseAdmin.messaging(), 'sendEach')
         .mockRejectedValueOnce(new Error('fcm down'))
 
-      await expect(processor.handleSendSms(backlogJob)).rejects.toThrow('fcm down')
+      await expect(processor.handleSendSms(backlogJob)).rejects.toThrow(
+        'fcm down',
+      )
 
       expect(mockSmsModel.updateMany).toHaveBeenCalled()
     })

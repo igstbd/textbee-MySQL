@@ -37,9 +37,7 @@ describe('UsersService with MySQL', () => {
       save: jest.fn(async (user: Partial<UserEntity>) => user),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
     }
-    service = new UsersService(
-      repository as unknown as Repository<UserEntity>,
-    )
+    service = new UsersService(repository as unknown as Repository<UserEntity>)
   })
 
   it('creates a normalized account with signup metadata and defaults', async () => {
@@ -100,7 +98,10 @@ describe('UsersService with MySQL', () => {
         '0123456789abcdef01234567',
         'ada@example.com',
         'google-id',
-        { verifiedAt: new Date('2026-01-01T00:00:00.000Z'), removePassword: true },
+        {
+          verifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+          removePassword: true,
+        },
       ),
     ).resolves.toBe(true)
 
@@ -119,10 +120,7 @@ describe('UsersService with MySQL', () => {
       email: 'ada@example.com',
     })
     expect(query.andWhere).toHaveBeenNthCalledWith(2, 'googleId IS NULL')
-    expect(query.andWhere).toHaveBeenNthCalledWith(
-      3,
-      'emailVerifiedAt IS NULL',
-    )
+    expect(query.andWhere).toHaveBeenNthCalledWith(3, 'emailVerifiedAt IS NULL')
   })
 
   it('returns false when the conditional Google update changes no row', async () => {
@@ -157,20 +155,18 @@ describe('UsersService with MySQL', () => {
 
   it('marks email verified only for the current unverified address', async () => {
     await expect(
-      service.markEmailVerified(
-        '0123456789abcdef01234567',
-        'ada@example.com',
-      ),
+      service.markEmailVerified('0123456789abcdef01234567', 'ada@example.com'),
     ).resolves.toBe(true)
 
-    expect(repository.update).toHaveBeenCalledWith(
-      {
-        _id: '0123456789abcdef01234567',
-        email: 'ada@example.com',
-        emailVerifiedAt: null,
-      },
-      { emailVerifiedAt: expect.any(Date) },
-    )
+    expect(query.update).toHaveBeenCalledWith(UserEntity)
+    expect(query.set).toHaveBeenCalledWith({
+      emailVerifiedAt: expect.any(Date),
+    })
+    expect(query.where).toHaveBeenCalledWith('_id = :id AND email = :email', {
+      id: '0123456789abcdef01234567',
+      email: 'ada@example.com',
+    })
+    expect(query.andWhere).toHaveBeenCalledWith('emailVerifiedAt IS NULL')
   })
 
   it('updates only the last client details on an existing account', () => {

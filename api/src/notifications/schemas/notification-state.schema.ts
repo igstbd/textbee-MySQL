@@ -1,7 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose'
 import { Document, SchemaTypes, Types } from 'mongoose'
 import { User } from '../../users/schemas/user.schema'
-import { DashboardNotification } from './dashboard-notification.schema'
 
 export type NotificationStateDocument = NotificationState & Document
 
@@ -24,10 +23,10 @@ export class NotificationState {
 
   @Prop({
     type: SchemaTypes.ObjectId,
-    ref: DashboardNotification.name,
+    ref: 'DashboardNotification',
     required: true,
   })
-  notification: DashboardNotification | Types.ObjectId
+  notification: Types.ObjectId
 
   @Prop({ type: Number, default: 0 })
   impressions: number

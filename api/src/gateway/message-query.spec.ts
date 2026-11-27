@@ -1,5 +1,4 @@
 import { HttpException } from '@nestjs/common'
-import { Types } from 'mongoose'
 import { encodeCursor, decodeCursor } from './cursor'
 import { toDirection, toStoredType } from './message-direction'
 import { parseMessageQuery } from './message-query'
@@ -33,10 +32,10 @@ describe('message-direction', () => {
 describe('cursor', () => {
   it('round-trips with millisecond-exact createdAt and same _id', () => {
     const createdAt = new Date('2026-08-09T12:34:56.789Z')
-    const id = new Types.ObjectId()
+    const id = '000000000000000000000001'
     const decoded = decodeCursor(encodeCursor(createdAt, id))
     expect(decoded.createdAt.getTime()).toBe(createdAt.getTime())
-    expect(decoded.id.equals(id)).toBe(true)
+    expect(decoded.id).toBe(id)
   })
 
   it.each([
@@ -52,8 +51,8 @@ describe('cursor', () => {
 })
 
 describe('parseMessageQuery', () => {
-  const idA = new Types.ObjectId().toHexString()
-  const idB = new Types.ObjectId().toHexString()
+  const idA = '000000000000000000000001'
+  const idB = '000000000000000000000002'
 
   describe('deviceIds', () => {
     it('accepts comma-separated and repeated forms identically', () => {
@@ -79,14 +78,16 @@ describe('parseMessageQuery', () => {
     })
 
     it('400s above 100 ids', () => {
-      const many = Array.from({ length: 101 }, () => new Types.ObjectId().toHexString()).join(',')
+      const many = Array.from({ length: 101 }, (_, i) =>
+        (i + 1).toString(16).padStart(24, '0'),
+      ).join(',')
       expect400(() => parseMessageQuery({ deviceIds: many }), /Maximum is 100/)
     })
   })
 
   describe('smsBatchId', () => {
     it('parses a valid id and treats empty as absent', () => {
-      const batchId = new Types.ObjectId().toHexString()
+      const batchId = '000000000000000000000004'
       expect(parseMessageQuery({ smsBatchId: batchId }).smsBatchId?.toString()).toBe(batchId)
       expect(parseMessageQuery({ smsBatchId: '' }).smsBatchId).toBeUndefined()
       expect(parseMessageQuery({}).smsBatchId).toBeUndefined()
@@ -97,7 +98,7 @@ describe('parseMessageQuery', () => {
     })
 
     it('400s (not 500s) on a repeated key', () => {
-      const batchId = new Types.ObjectId().toHexString()
+      const batchId = '000000000000000000000005'
       expect(() => parseMessageQuery({ smsBatchId: [batchId, batchId] })).toThrow(HttpException)
     })
   })
@@ -174,7 +175,7 @@ describe('parseMessageQuery', () => {
     })
 
     it('decodes a valid cursor and rejects cursor+page', () => {
-      const raw = encodeCursor(new Date(), new Types.ObjectId())
+      const raw = encodeCursor(new Date(), '000000000000000000000003')
       expect(parseMessageQuery({ cursor: raw }).cursor).toBeDefined()
       expect400(() => parseMessageQuery({ cursor: raw, page: '2' }), /mutually exclusive/)
     })

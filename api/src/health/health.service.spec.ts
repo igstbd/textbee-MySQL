@@ -1,49 +1,43 @@
 import { HealthService } from './health.service'
 
 function makeService({
-  mongoPing = jest.fn().mockResolvedValue({ ok: 1 }),
-  redisPing = jest.fn().mockResolvedValue('PONG'),
-  connected = true,
+  mysql = jest.fn().mockResolvedValue([{ 1: 1 }]),
+  queueSnapshots = jest.fn().mockResolvedValue([]),
 } = {}) {
-  const connection = connected
-    ? { db: { admin: () => ({ ping: mongoPing }) } }
-    : { db: undefined }
-  const moduleRef = { get: jest.fn().mockReturnValue({ client: { ping: redisPing } }) }
-  return new HealthService(connection as any, moduleRef as any)
+  return new HealthService(
+    { query: mysql } as never,
+    { queueSnapshots } as never,
+  )
 }
 
 describe('HealthService', () => {
-  it('is ok when mongo and redis both answer', async () => {
+  it('is ok when MySQL and its queue table answer', async () => {
     await expect(makeService().check()).resolves.toEqual({
       status: 'ok',
-      mongo: 'ok',
-      redis: 'ok',
+      mysql: 'ok',
+      queue: 'ok',
     })
   })
 
-  it('reports the failing dependency and an error status', async () => {
+  it('reports a queue dependency failure without throwing', async () => {
     const service = makeService({
-      redisPing: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')),
+      queueSnapshots: jest.fn().mockRejectedValue(new Error('query failed')),
     })
     await expect(service.check()).resolves.toEqual({
       status: 'error',
-      mongo: 'ok',
-      redis: 'error',
+      mysql: 'ok',
+      queue: 'error',
     })
   })
 
-  it('treats a mongo failure as an error without throwing', async () => {
+  it('reports a MySQL failure without throwing', async () => {
     const service = makeService({
-      mongoPing: jest.fn().mockRejectedValue(new Error('not connected')),
+      mysql: jest.fn().mockRejectedValue(new Error('not connected')),
     })
-    const result = await service.check()
-    expect(result.status).toBe('error')
-    expect(result.mongo).toBe('error')
-  })
-
-  it('reports mongo as error when the connection has no database yet', async () => {
-    const result = await makeService({ connected: false }).check()
-    expect(result.mongo).toBe('error')
-    expect(result.redis).toBe('ok')
+    await expect(service.check()).resolves.toEqual({
+      status: 'error',
+      mysql: 'error',
+      queue: 'ok',
+    })
   })
 })

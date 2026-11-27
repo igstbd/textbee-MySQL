@@ -19,8 +19,7 @@ declare module 'next-auth' {
   }
 
   interface User {
-    // The backend returns Mongo documents, so the id arrives as _id and is
-    // copied onto the token below.
+    // The backend preserves the `_id` field in the user response.
     _id?: string
     role?: string
     phone?: string

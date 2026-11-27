@@ -1,7 +1,7 @@
 import { FactoryProvider, Logger, OnModuleDestroy } from '@nestjs/common'
-import { getModelToken } from '@nestjs/mongoose'
-import { Model } from 'mongoose'
-import { AppConfig, AppConfigDocument } from './schemas/app-config.schema'
+import { getRepositoryToken } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
+import { AppConfigEntity } from '../database/entities/gateway.entity'
 import {
   droppedPlatformKeys,
   envBool,
@@ -29,7 +29,7 @@ export class AppConfigProvider implements OnModuleDestroy {
   private readSeq = 0
   private pendingRead?: { id: number; startedAt: number }
 
-  constructor(private appConfigModel: Model<AppConfigDocument>) {}
+  constructor(private appConfigRepository: Repository<AppConfigEntity>) {}
 
   // First read, then the refresh loop: every 5 seconds until a read works, then every 60
   async start(): Promise<void> {
@@ -47,19 +47,20 @@ export class AppConfigProvider implements OnModuleDestroy {
     if (!envBool('APP_CONFIG_ENV_SNAPSHOT_ENABLED', true)) return
     try {
       await withTimeout(
-        this.appConfigModel
-          .updateOne(
-            { _id: APP_CONFIG_ID },
-            { $set: { env: envSnapshot(), envUpdatedAt: new Date() } },
-            { upsert: true },
-          )
-          .maxTimeMS(APP_CONFIG_WRITE_TIMEOUT_MS),
+        this.appConfigRepository.upsert(
+          {
+            _id: APP_CONFIG_ID,
+            env: envSnapshot(),
+            envUpdatedAt: new Date(),
+          },
+          ['_id'],
+        ),
         APP_CONFIG_WRITE_TIMEOUT_MS,
         'write',
       )
     } catch (error) {
       this.logger.error(
-        `Could not write the env snapshot: ${error?.message ?? error}`,
+        `Could not write the env snapshot: ${(error as Error)?.message ?? error}`,
       )
     }
   }
@@ -100,7 +101,7 @@ export class AppConfigProvider implements OnModuleDestroy {
       timedOut = true
       // Keeps the last values read; before a first good read, env and built-in values apply
       this.logger.error(
-        `Could not read the app config: ${error?.message ?? error}`,
+        `Could not read the app config: ${(error as Error)?.message ?? error}`,
       )
     } finally {
       this.refreshing = false
@@ -118,11 +119,10 @@ export class AppConfigProvider implements OnModuleDestroy {
   }
 
   private readQuery() {
-    return this.appConfigModel
-      .findById(APP_CONFIG_ID)
-      .select({ values: 1 })
-      .maxTimeMS(APP_CONFIG_READ_TIMEOUT_MS)
-      .lean<{ values?: unknown } | null>()
+    return this.appConfigRepository.findOne({
+      where: { _id: APP_CONFIG_ID },
+      select: { _id: true, values: true },
+    })
   }
 
   private settleRead(id: number) {
@@ -170,9 +170,9 @@ async function withTimeout<T>(
 // An async factory, so the first read ends before any module's onModuleInit runs
 export const appConfigProviderFactory: FactoryProvider<AppConfigProvider> = {
   provide: AppConfigProvider,
-  inject: [getModelToken(AppConfig.name)],
-  useFactory: async (model: Model<AppConfigDocument>) => {
-    const provider = new AppConfigProvider(model)
+  inject: [getRepositoryToken(AppConfigEntity)],
+  useFactory: async (repository: Repository<AppConfigEntity>) => {
+    const provider = new AppConfigProvider(repository)
     await provider.start()
     return provider
   },

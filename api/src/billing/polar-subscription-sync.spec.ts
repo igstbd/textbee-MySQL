@@ -23,6 +23,9 @@ function matches(row: Row, query: Row): boolean {
       !(condition instanceof Types.ObjectId) &&
       !(condition instanceof Date)
     ) {
+      if (condition._type === 'in') {
+        return condition._value.some((item: unknown) => same(value, item))
+      }
       if ('$ne' in condition) return !same(value, condition.$ne)
       if ('$lte' in condition) return !isMissing(value) && value <= condition.$lte
       if ('$in' in condition) {
@@ -49,8 +52,9 @@ function apply(row: Row, update: Row) {
   for (const field of Object.keys(update.$unset ?? {})) delete row[field]
 }
 
-class FakeSubscriptionModel {
+class FakeSubscriptionRepository {
   rows: Row[] = []
+  ignoreNextUpdate = false
 
   seed(...rows: Row[]) {
     for (const row of rows) this.rows.push({ _id: new Types.ObjectId(), ...row })
@@ -73,45 +77,169 @@ class FakeSubscriptionModel {
     }
   }
 
-  async find(query: Row) {
-    return this.rows.filter((row) => matches(row, query)).map((row) => ({ ...row }))
+  findBy(query: Row) {
+    return Promise.resolve(
+      this.rows.filter((row) => matches(row, query)).map((row) => ({ ...row })),
+    )
   }
 
-  async findOneAndUpdate(query: Row, update: Row, options: Row = {}) {
-    let row = this.rows.find((r) => matches(r, query))
-    if (!row) {
-      if (!options.upsert) return null
-      row = { _id: new Types.ObjectId() }
-      for (const [field, value] of Object.entries(query)) {
-        if (value === null || typeof value !== 'object' || value instanceof Types.ObjectId) {
-          if (value !== null) row[field] = value
-        }
-      }
-      apply(row, update)
-      this.checkUnique(row)
-      this.rows.push(row)
-      return { ...row }
-    }
-    const before = { ...row }
-    apply(row, update)
-    try {
-      this.checkUnique(row)
-    } catch (error) {
-      Object.keys(row).forEach((key) => delete row[key])
-      Object.assign(row, before)
-      throw error
-    }
-    return { ...(options.returnDocument === 'after' ? row : before) }
+  findOneBy(query: Row) {
+    const row = this.rows.find((candidate) => matches(candidate, query))
+    return Promise.resolve(row ? { ...row } : null)
   }
 
-  async updateMany(query: Row, update: Row) {
-    const hits = this.rows.filter((row) => matches(row, query))
-    hits.forEach((row) => apply(row, update))
-    return { modifiedCount: hits.length }
+  async save(entity: Row) {
+    const existing = this.rows.find(
+      (row) =>
+        String(row._id) === String(entity._id) ||
+        (entity.polarSubscriptionId &&
+          row.polarSubscriptionId === entity.polarSubscriptionId &&
+          same(row.plan, entity.plan)),
+    )
+    const persisted = existing ?? { ...entity }
+    if (existing) Object.assign(existing, { ...entity, _id: existing._id })
+    else this.rows.push(persisted)
+    this.checkUnique(persisted)
+    return { ...persisted }
+  }
+
+  async update(criteria: Row, fields: Row) {
+    const rows = this.rows.filter((row) => matches(row, criteria))
+    rows.forEach((row) => Object.assign(row, fields))
+    return { affected: rows.length }
+  }
+
+  createQueryBuilder() {
+    return new FakeSubscriptionQueryBuilder(this)
   }
 
   active(user: unknown) {
     return this.rows.filter((row) => row.isActive && same(row.user, user))
+  }
+}
+
+class FakeSubscriptionQueryBuilder {
+  private clauses: { sql: string; params: Row }[] = []
+  private updates: Row = {}
+  private mode: 'select' | 'update' = 'select'
+
+  constructor(private readonly repository: FakeSubscriptionRepository) {}
+
+  where(sql: string, params: Row = {}) {
+    this.clauses = [{ sql, params }]
+    return this
+  }
+
+  andWhere(sql: string, params: Row = {}) {
+    this.clauses.push({ sql, params })
+    return this
+  }
+
+  orderBy() {
+    return this
+  }
+
+  addOrderBy() {
+    return this
+  }
+
+  update() {
+    this.mode = 'update'
+    return this
+  }
+
+  set(fields: Row) {
+    this.updates = fields
+    return this
+  }
+
+  clone() {
+    const clone = new FakeSubscriptionQueryBuilder(this.repository)
+    clone.clauses = this.clauses.map((clause) => ({ ...clause }))
+    clone.updates = { ...this.updates }
+    clone.mode = this.mode
+    return clone
+  }
+
+  async getMany() {
+    return this.repository.rows
+      .filter((row) => this.matchesClauses(row))
+      .map((row) => ({ ...row }))
+  }
+
+  async getOne() {
+    return (await this.getMany())[0] ?? null
+  }
+
+  async execute() {
+    if (this.repository.ignoreNextUpdate) {
+      this.repository.ignoreNextUpdate = false
+      return { affected: 0 }
+    }
+    const rows = this.repository.rows.filter((row) => this.matchesClauses(row))
+    rows.forEach((row) => Object.assign(row, this.updates))
+    return { affected: rows.length }
+  }
+
+  private matchesClauses(row: Row) {
+    return this.clauses.every(({ sql, params }) => {
+      const conditions = sql
+        .replace(/^\((.*)\)$/s, '$1')
+        .split(/\s+AND\s+/i)
+        .map((condition) => condition.trim().replace(/^\((.*)\)$/s, '$1'))
+      const results = conditions.map((condition) =>
+        this.matchesCondition(row, condition, params),
+      )
+      return results.every(Boolean)
+    })
+  }
+
+  private matchesCondition(row: Row, condition: string, params: Row) {
+    const alternatives = condition.split(/\s+OR\s+/i)
+    if (alternatives.length > 1) {
+      return alternatives.some((part) => this.matchesCondition(row, part.trim(), params))
+    }
+    const field = condition.match(/(?:subscription\.)?([a-zA-Z_]+)\s+/)?.[1]
+    if (!field) throw new Error(`fake repository: unsupported SQL condition ${condition}`)
+    const key = ({
+      id: '_id',
+      user_id: 'user',
+      is_active: 'isActive',
+      polar_subscription_id: 'polarSubscriptionId',
+      polar_ended_at: 'polarEndedAt',
+      polar_event_at: 'polarEventAt',
+    } as Record<string, string>)[field] ?? field
+    const value = row[key]
+    if (/IS NOT NULL/i.test(condition)) return !isMissing(value)
+    if (/IS NULL/i.test(condition)) return isMissing(value)
+
+    const inMatch = condition.match(/(?:NOT\s+)?IN\s+\(:\.\.\.([a-zA-Z]+)\)/i)
+    if (inMatch) {
+      const selected = params[inMatch[1]] as unknown[]
+      const included = selected.some((item) => same(value, item))
+      return /NOT\s+IN/i.test(condition) ? !included : included
+    }
+    const operator = condition.match(/(?:!=|<>|<=|>=|=|<|>)/)?.[0]
+    if (!operator) throw new Error(`fake repository: unsupported SQL condition ${condition}`)
+    let expected: any = condition.split(operator).pop()!.trim()
+    if (expected.startsWith(':')) expected = params[expected.slice(1)]
+    else if (expected === '1') expected = true
+    else if (expected === '0') expected = false
+    switch (operator) {
+      case '!=':
+      case '<>':
+        return !same(value, expected)
+      case '<=':
+        return value <= expected
+      case '>=':
+        return value >= expected
+      case '<':
+        return value < expected
+      case '>':
+        return value > expected
+      default:
+        return same(value, expected)
+    }
   }
 }
 
@@ -185,19 +313,38 @@ describe('decideSync', () => {
 describe('BillingService.switchPlan - Polar event sequences', () => {
   const userId = '507f1f77bcf86cd799439011'
   const plans = [
-    { _id: new Types.ObjectId(), name: 'pro', polarMonthlyProductId: 'prod_pro_m', polarYearlyProductId: 'prod_pro_y' },
-    { _id: new Types.ObjectId(), name: 'scale', polarMonthlyProductId: 'prod_scale_m', polarYearlyProductId: 'prod_scale_y' },
-    { _id: new Types.ObjectId(), name: 'custom0' },
+    { _id: '507f1f77bcf86cd799439012', name: 'pro', polarMonthlyProductId: 'prod_pro_m', polarYearlyProductId: 'prod_pro_y' },
+    { _id: '507f1f77bcf86cd799439013', name: 'scale', polarMonthlyProductId: 'prod_scale_m', polarYearlyProductId: 'prod_scale_y' },
+    { _id: '507f1f77bcf86cd799439014', name: 'custom0' },
   ]
   const plan = (name: string) => plans.find((p) => p.name === name)!
   const planModel = {
-    findOne: jest.fn(async (query: any) => {
-      if (query.name) return plans.find((p) => p.name === query.name) ?? null
-      const product = query.$or?.[0]?.polarMonthlyProductId
-      return plans.find((p) => p.polarMonthlyProductId === product || p.polarYearlyProductId === product) ?? null
+    findOneBy: jest.fn(async (query: any) =>
+      plans.find((p) => p.name === query.name || p._id === query._id) ?? null,
+    ),
+    createQueryBuilder: jest.fn(() => {
+      const filters: string[] = []
+      const params: Row = {}
+      const query = {
+        where: jest.fn((sql: string, values: Row = {}) => {
+          filters.push(sql)
+          Object.assign(params, values)
+          return query
+        }),
+        orWhere: jest.fn((sql: string, values: Row = {}) => {
+          filters.push(sql)
+          Object.assign(params, values)
+          return query
+        }),
+        getOne: jest.fn(async () => plans.find((candidate) =>
+          candidate.polarMonthlyProductId === params.productId ||
+          candidate.polarYearlyProductId === params.productId,
+        ) ?? null),
+      }
+      return query
     }),
   }
-  let subs: FakeSubscriptionModel
+  let subs: FakeSubscriptionRepository
   let service: BillingService
 
   const event = (fields: Partial<PolarSubscriptionSync> = {}): PolarSubscriptionSync => ({
@@ -225,11 +372,11 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined)
     jest.spyOn(console, 'warn').mockImplementation(() => undefined)
     jest.spyOn(console, 'error').mockImplementation(() => undefined)
-    subs = new FakeSubscriptionModel()
+    subs = new FakeSubscriptionRepository()
     service = new BillingService(
       planModel as any,
       subs as any,
-      { findById: jest.fn().mockResolvedValue(null) } as any,
+      { findOneBy: jest.fn().mockResolvedValue(null) } as any,
       {} as any,
       {} as any,
       {} as any,
@@ -308,7 +455,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
 
     await service.switchPlan(event({ cancelAtPeriodEnd: false, modifiedAt: t('2031-09-21T00:00:00Z') }))
     expect(activeRows()[0]).toMatchObject({ cancelAtPeriodEnd: false, subscriptionEndDate: null })
-    expect(activeRows()[0].churnCause).toBeUndefined()
+    expect(activeRows()[0].churnCause).toBeNull()
   })
 
   it('moves Pro to Scale on the same subscription and keeps the Pro row as history', async () => {
@@ -348,14 +495,14 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
     subs.rows[0].churnCause = 'customer'
     await service.switchPlan(event({ newPlanPolarProductId: 'prod_scale_m', modifiedAt: t('2031-09-20T00:00:00Z') }))
 
-    expect(rowsOf('sub_A').find((r) => !r.isActive).churnCause).toBeUndefined()
+    expect(rowsOf('sub_A').find((r) => !r.isActive).churnCause).toBeNull()
   })
 
   it('keeps the newer plan when an older event of the same subscription races it', async () => {
     await service.switchPlan(event())
-    const stale = await subs.find({ polarSubscriptionId: 'sub_A' })
+    const stale = await subs.findBy({ polarSubscriptionId: 'sub_A' })
     await service.switchPlan(event({ newPlanPolarProductId: 'prod_scale_m', modifiedAt: t('2031-09-20T00:00:00Z') }))
-    jest.spyOn(subs, 'find').mockResolvedValueOnce(stale)
+    jest.spyOn(subs, 'findBy').mockResolvedValueOnce(stale)
 
     await service.switchPlan(event({ modifiedAt: t('2031-09-19T00:00:00Z') }))
 
@@ -366,9 +513,9 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
 
   it('keeps the newer plan when an older event passed its checks before the newer one wrote', async () => {
     await service.switchPlan(event())
-    const stale = await subs.find({ polarSubscriptionId: 'sub_A' })
+    const stale = await subs.findBy({ polarSubscriptionId: 'sub_A' })
     await service.switchPlan(event({ newPlanPolarProductId: 'prod_scale_m', modifiedAt: t('2031-09-20T00:00:00Z') }))
-    jest.spyOn(subs, 'find').mockResolvedValueOnce(stale).mockResolvedValueOnce(stale)
+    jest.spyOn(subs, 'findBy').mockResolvedValueOnce(stale).mockResolvedValueOnce(stale)
 
     await service.switchPlan(event({ modifiedAt: t('2031-09-19T00:00:00Z') }))
 
@@ -380,7 +527,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   it('keeps the row of this event when two live rows have no event time', async () => {
     subs.seed({ user: new Types.ObjectId(userId), plan: plan('pro')._id, isActive: true, status: 'active', polarSubscriptionId: 'sub_A', polarProductId: 'prod_pro_m' })
     // A concurrent writer reactivates the Pro row right after the history step.
-    jest.spyOn(subs, 'updateMany').mockResolvedValueOnce({ modifiedCount: 0 })
+    subs.ignoreNextUpdate = true
 
     await service.switchPlan(event({ newPlanPolarProductId: 'prod_scale_m', modifiedAt: null }))
 
@@ -603,16 +750,16 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
 
   it('surfaces a duplicate key error that is not the race it expects', async () => {
     const other = Object.assign(new Error('E11000'), { code: 11000, keyPattern: { user: 1, isActive: 1 } })
-    jest.spyOn(subs, 'findOneAndUpdate').mockRejectedValueOnce(other)
+    jest.spyOn(subs, 'save').mockRejectedValueOnce(other)
 
     await expect(service.switchPlan(event())).rejects.toBe(other)
   })
 
   it('drops an update that read the rows before a concurrent revoke wrote', async () => {
     await service.switchPlan(event())
-    const stale = await subs.find({ polarSubscriptionId: 'sub_A' })
+    const stale = await subs.findBy({ polarSubscriptionId: 'sub_A' })
     await service.switchPlan(revoked())
-    jest.spyOn(subs, 'find').mockResolvedValueOnce(stale)
+    jest.spyOn(subs, 'findBy').mockResolvedValueOnce(stale)
 
     await service.switchPlan(event({ modifiedAt: t('2031-10-04T09:41:30Z') }))
 
@@ -622,9 +769,9 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
 
   it('drops an older update that raced a newer one', async () => {
     await service.switchPlan(event())
-    const stale = await subs.find({ polarSubscriptionId: 'sub_A' })
+    const stale = await subs.findBy({ polarSubscriptionId: 'sub_A' })
     await service.switchPlan(event({ amount: 2000, modifiedAt: t('2031-09-20T00:00:00Z') }))
-    jest.spyOn(subs, 'find').mockResolvedValueOnce(stale)
+    jest.spyOn(subs, 'findBy').mockResolvedValueOnce(stale)
 
     await service.switchPlan(event({ amount: 1000, modifiedAt: t('2031-09-15T00:00:00Z') }))
 
@@ -633,9 +780,9 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
 
   it('ends a plan change that raced the revoke of the same subscription', async () => {
     await service.switchPlan(event())
-    const stale = await subs.find({ polarSubscriptionId: 'sub_A' })
+    const stale = await subs.findBy({ polarSubscriptionId: 'sub_A' })
     await service.switchPlan(revoked())
-    jest.spyOn(subs, 'find').mockResolvedValueOnce(stale)
+    jest.spyOn(subs, 'findBy').mockResolvedValueOnce(stale)
 
     await service.switchPlan(event({ newPlanPolarProductId: 'prod_scale_m', modifiedAt: t('2031-10-04T09:41:30Z') }))
 

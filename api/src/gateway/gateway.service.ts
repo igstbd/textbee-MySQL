@@ -1,9 +1,5 @@
-import { HttpException, HttpStatus, Injectable } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { Device, DeviceDocument } from './schemas/device.schema'
-import { Model, Types } from 'mongoose'
+import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common'
 import * as firebaseAdmin from 'firebase-admin'
-import { DeviceTombstone, DeviceTombstoneDocument } from './schemas/device-tombstone.schema'
 import {
   ReceivedSMSDTO,
   RegisterDeviceInputDTO,
@@ -19,10 +15,7 @@ import {
 } from './gateway.dto'
 import { User } from '../users/schemas/user.schema'
 import { AuthService } from '../auth/auth.service'
-import { SMS } from './schemas/sms.schema'
 import { SMSType } from './sms-type.enum'
-import { SMSBatch } from './schemas/sms-batch.schema'
-import { SMSPartReport } from './schemas/sms-part-report.schema'
 import { BatchResponse, Message } from 'firebase-admin/messaging'
 import { WebhookEvent } from '../webhook/webhook-event.enum'
 import { WebhookService } from '../webhook/webhook.service'
@@ -97,10 +90,7 @@ import {
   loadSmsPermissionStatus,
   reportsSmsPermissionOff,
 } from './sms-permission-status'
-import {
-  resolveReportAttempt,
-  resolveReportedAt,
-} from './status-report-input'
+import { resolveReportAttempt, resolveReportedAt } from './status-report-input'
 import { toDirection, toStoredType } from './message-direction'
 import { ParsedMessageQuery } from './message-query'
 import { pushData, smsAndroidConfig } from './fcm-push-options'
@@ -117,7 +107,7 @@ import {
   resolvePacingDelay,
   resolveSendDelaySeconds,
 } from './queue/dispatch-pacing'
-import { Job } from 'bull'
+import { BackgroundJobEntity } from '../database/entities/background-job.entity'
 import { SmsBatchStatusService } from './sms-batch-status.service'
 import { findSmsError, presentSms } from './sms-errors'
 import { carrierVerdict, carrierVerdictEnabled } from './carrier-verdict'
@@ -131,12 +121,32 @@ import {
 import { presentSmsBatch } from './sms-batch-response'
 import { BatchRequestDetails } from './batch-request'
 import { apiKeyUsageUpdate } from './api-key-usage'
+import { isDatabaseId } from '../database/id'
+import { InjectRepository } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
+import {
+  DeviceEntity,
+  SmsEntity,
+} from '../database/entities/gateway.entity'
+import {
+  DeviceTombstoneEntity,
+  SmsBatchEntity,
+  SmsPartReportEntity,
+} from '../database/entities/gateway.entity'
+import {
+  GATEWAY_BATCH_MODEL,
+  GATEWAY_DEVICE_MODEL,
+  GATEWAY_PART_REPORT_MODEL,
+  GATEWAY_SMS_MODEL,
+  GATEWAY_TOMBSTONE_MODEL,
+  MysqlModel,
+} from './mysql-model'
 
 // Tries before a report that keeps losing races keeps only its history entry
 const STATUS_REPORT_TRIES = 3
 
 // A null projection defeats mongoose's projection inference without strictNullChecks
-type LeanSMS = SMS & { _id: Types.ObjectId }
+type LeanSMS = SmsEntity & { _id: string }
 
 const STATUS_EVENTS: Record<string, WebhookEvent> = {
   sent: WebhookEvent.MESSAGE_SENT,
@@ -149,7 +159,9 @@ const STATUS_EVENTS: Record<string, WebhookEvent> = {
 function notRecordedYet(entries: ErrorHistoryEntry[], report: StatusReport) {
   const entry = entries[entries.length - 1]
   if (!entry || !report.at || entry.source !== 'device') return {}
-  const match = { $elemMatch: { source: 'device', code: entry.code, at: entry.at } }
+  const match = {
+    $elemMatch: { source: 'device', code: entry.code, at: entry.at },
+  }
   return {
     issueHistory: { $not: match },
     'metadata.errorHistory': { $not: match },
@@ -178,15 +190,25 @@ const NO_RESERVATION: DispatchReservation = {
 }
 
 // Messages in jobs that count toward the device backlog
-function backlogMessagesIn(jobs: Job[]): number {
+function backlogMessagesIn(jobs: BackgroundJobEntity[]): number {
   return jobs
-    .filter((job) => job.data?.inDeviceBacklog)
-    .reduce((count, job) => count + (job.data.fcmMessages?.length ?? 0), 0)
+    .filter((job) => job.payload?.inDeviceBacklog)
+    .reduce(
+      (count, job) =>
+        count +
+        (Array.isArray(job.payload.fcmMessages)
+          ? job.payload.fcmMessages.length
+          : 0),
+      0,
+    )
 }
 
 // The later of the plan's own end and the device's projected busy time, since
 // a paced request finishes only after the backlog ahead of it
-function estimateCompletion(planEndMs: number, reservation: DispatchReservation) {
+function estimateCompletion(
+  planEndMs: number,
+  reservation: DispatchReservation,
+) {
   const busyUntilMs = reservation.busyUntil?.getTime() ?? 0
   return new Date(Math.max(planEndMs, busyUntilMs)).toISOString()
 }
@@ -194,13 +216,20 @@ function estimateCompletion(planEndMs: number, reservation: DispatchReservation)
 @Injectable()
 export class GatewayService {
   constructor(
-    @InjectModel(Device.name) private deviceModel: Model<DeviceDocument>,
-    @InjectModel(DeviceTombstone.name)
-    private deviceTombstoneModel: Model<DeviceTombstoneDocument>,
-    @InjectModel(SMS.name) private smsModel: Model<SMS>,
-    @InjectModel(SMSBatch.name) private smsBatchModel: Model<SMSBatch>,
-    @InjectModel(SMSPartReport.name)
-    private smsPartReportModel: Model<SMSPartReport>,
+    @Inject(GATEWAY_DEVICE_MODEL)
+    private deviceModel: MysqlModel<DeviceEntity>,
+    @Inject(GATEWAY_TOMBSTONE_MODEL)
+    private deviceTombstoneModel: MysqlModel<DeviceTombstoneEntity>,
+    @Inject(GATEWAY_SMS_MODEL)
+    private smsModel: MysqlModel<SmsEntity>,
+    @Inject(GATEWAY_BATCH_MODEL)
+    private smsBatchModel: MysqlModel<SmsBatchEntity>,
+    @Inject(GATEWAY_PART_REPORT_MODEL)
+    private smsPartReportModel: MysqlModel<SmsPartReportEntity>,
+    @InjectRepository(SmsEntity)
+    private readonly smsRepository: Repository<SmsEntity>,
+    @InjectRepository(DeviceEntity)
+    private readonly deviceRepository: Repository<DeviceEntity>,
     private authService: AuthService,
     private webhookService: WebhookService,
     private billingService: BillingService,
@@ -215,14 +244,12 @@ export class GatewayService {
   // plan (deviceLimit of -1 or missing means unlimited). Only enabled devices
   // count toward the limit. Fails open if the limit lookup itself errors.
   private async assertDeviceLimitNotReached(
-    userId: Types.ObjectId | string,
-    { excludeDeviceId }: { excludeDeviceId?: Types.ObjectId | string } = {},
+    userId: string,
+    { excludeDeviceId }: { excludeDeviceId?: string } = {},
   ): Promise<void> {
     let deviceLimit: number
     try {
-      const limits = await this.billingService.getUserLimits(
-        userId?.toString(),
-      )
+      const limits = await this.billingService.getUserLimits(userId?.toString())
       deviceLimit = limits?.deviceLimit ?? -1
     } catch (error) {
       console.error('assertDeviceLimitNotReached: failed to load limits', error)
@@ -261,7 +288,7 @@ export class GatewayService {
   async registerDevice(
     input: RegisterDeviceInputDTO,
     user: User,
-    apiKeyId?: Types.ObjectId | string,
+    apiKeyId?: unknown,
   ): Promise<any> {
     // Mongoose 9.6's strict types collide on the reserved `model` field name
     // (it expects Mongoose's `Model<any>` shape, not the device's `model`
@@ -282,7 +309,10 @@ export class GatewayService {
       const pushInstallId = cleanInstallId(input.installId)
       // Written for a build that sends an id. Cleared only when a call with
       // no id brings a different token, so another install holds it now.
-      if (pushInstallId || (device?.pushInstallId && input.fcmToken !== device.fcmToken)) {
+      if (
+        pushInstallId ||
+        (device?.pushInstallId && input.fcmToken !== device.fcmToken)
+      ) {
         deviceData.pushInstallId = pushInstallId
       }
     }
@@ -334,7 +364,7 @@ export class GatewayService {
         enabled: true,
       })
     } else {
-      await this.assertDeviceLimitNotReached(user._id)
+      await this.assertDeviceLimitNotReached(String(user._id))
       deviceData.enabled = input.enabled ?? true
 
       const existingDeviceCount = await this.deviceModel.countDocuments({
@@ -414,8 +444,8 @@ export class GatewayService {
       // string casting.
       return await this.deviceModel.findOne(
         {
-          _id: new Types.ObjectId(deviceId),
-          user: new Types.ObjectId(userId),
+          _id: deviceId.toLowerCase(),
+          user: userId.toLowerCase(),
         },
         projection,
       )
@@ -428,7 +458,7 @@ export class GatewayService {
   async resolveSenderDevice(user: User, deviceId?: string): Promise<any> {
     // An empty or malformed id must 400, not silently fall back to another device
     if (deviceId != null) {
-      if (!Types.ObjectId.isValid(deviceId)) {
+      if (!isDatabaseId(deviceId)) {
         throw new HttpException(
           { error: 'Invalid device id' },
           HttpStatus.BAD_REQUEST,
@@ -436,7 +466,7 @@ export class GatewayService {
       }
 
       const device = await this.deviceModel.findOne({
-        _id: new Types.ObjectId(deviceId),
+        _id: deviceId.toLowerCase(),
         user: user._id,
       })
 
@@ -527,8 +557,8 @@ export class GatewayService {
     // enforce the device limit only on the disabled -> enabled transition so
     // routine updates of already-enabled devices are never blocked
     if (!device.enabled && input.enabled) {
-      await this.assertDeviceLimitNotReached(device.user as Types.ObjectId, {
-        excludeDeviceId: device._id,
+      await this.assertDeviceLimitNotReached(String(device.user), {
+        excludeDeviceId: String(device._id),
       })
     }
 
@@ -540,7 +570,10 @@ export class GatewayService {
       const pushInstallId = cleanInstallId(input.installId)
       // Written for a build that sends an id. Cleared only when a call with
       // no id brings a different token, so another install holds it now.
-      if (pushInstallId || (device.pushInstallId && input.fcmToken !== device.fcmToken)) {
+      if (
+        pushInstallId ||
+        (device.pushInstallId && input.fcmToken !== device.fcmToken)
+      ) {
         updateData.pushInstallId = pushInstallId
       }
     }
@@ -636,10 +669,14 @@ export class GatewayService {
   ): Promise<boolean> {
     if (change.kind === 'none' || change.kind === 'flap') return change.seen
     try {
-      const result = await this.deviceModel.updateOne(change.filter, change.update, {
-        updatePipeline: true,
-        timestamps: false,
-      })
+      const result = await this.deviceModel.updateOne(
+        change.filter,
+        change.update,
+        {
+          updatePipeline: true,
+          timestamps: false,
+        },
+      )
       return (result?.matchedCount ?? 0) > 0
     } catch (error) {
       console.error('failed to record app version history', error)
@@ -682,7 +719,7 @@ export class GatewayService {
       )
     }
 
-    const id = new Types.ObjectId(deviceId)
+    const id = deviceId.toLowerCase()
     const written = await this.deviceTombstoneModel.updateOne(
       { deviceId: id },
       {
@@ -704,7 +741,10 @@ export class GatewayService {
       // created is taken back, and only while the device is still there: an
       // error raised after the delete landed leaves the record alone, since
       // that is the only copy of the device left.
-      if (written.upsertedCount && (await this.deviceModel.exists({ _id: id }))) {
+      if (
+        written.upsertedCount &&
+        (await this.deviceModel.exists({ _id: id }))
+      ) {
         await this.deviceTombstoneModel.deleteOne({ deviceId: id })
       }
       throw error
@@ -715,20 +755,23 @@ export class GatewayService {
     return { success: true }
   }
 
-  private calculateDelayFromScheduledAt(scheduledAt?: string): number | undefined {
+  private calculateDelayFromScheduledAt(
+    scheduledAt?: string,
+  ): number | undefined {
     if (!scheduledAt) {
       return undefined
     }
 
     try {
       const scheduledDate = new Date(scheduledAt)
-      
+
       // Check if date is valid
       if (isNaN(scheduledDate.getTime())) {
         throw new HttpException(
           {
             success: false,
-            error: 'Invalid scheduledAt format. Must be a valid ISO 8601 date string.',
+            error:
+              'Invalid scheduledAt format. Must be a valid ISO 8601 date string.',
           },
           HttpStatus.BAD_REQUEST,
         )
@@ -757,7 +800,8 @@ export class GatewayService {
       throw new HttpException(
         {
           success: false,
-          error: 'Invalid scheduledAt format. Must be a valid ISO 8601 date string.',
+          error:
+            'Invalid scheduledAt format. Must be a valid ISO 8601 date string.',
         },
         HttpStatus.BAD_REQUEST,
       )
@@ -767,7 +811,7 @@ export class GatewayService {
   // Records when each paced wave is due so the stale-status cron leaves
   // messages alone while they legitimately wait in the queue.
   private async stampDispatchDueAt(
-    smsIds: Types.ObjectId[],
+    smsIds: string[],
     plan: DispatchPlan,
     now: number,
   ): Promise<void> {
@@ -838,7 +882,7 @@ export class GatewayService {
   private async releaseDeviceDispatch(
     deviceId: any,
     reservation: DispatchReservation,
-    keptJobs: Job[] = [],
+    keptJobs: BackgroundJobEntity[] = [],
   ): Promise<void> {
     const releaseMs =
       reservation.reservedMs - backlogMessagesIn(keptJobs) * reservation.delayMs
@@ -873,7 +917,11 @@ export class GatewayService {
             errorMessage,
           }),
           errorHistoryAppend(
-            { code: DISPATCH_FAILED_ERROR_CODE, message: errorMessage, source: 'server' },
+            {
+              code: DISPATCH_FAILED_ERROR_CODE,
+              message: errorMessage,
+              source: 'server',
+            },
             failedAt,
           ),
         ],
@@ -885,7 +933,11 @@ export class GatewayService {
   }
 
   // entry names the bulk entry, as in messages[2]
-  private resolveSimRequestOrThrow(device: any, smsData: SMSData, entry?: string) {
+  private resolveSimRequestOrThrow(
+    device: any,
+    smsData: SMSData,
+    entry?: string,
+  ) {
     const sim = resolveSimRequest(device, smsData)
     if (sim.ok === false) {
       const namesField = /^sim(SlotIndex|SubscriptionId) /.test(sim.error)
@@ -1001,10 +1053,10 @@ export class GatewayService {
     }
 
     const fcmMessages: Message[] = []
-    const smsIds: Types.ObjectId[] = []
+    const smsIds: string[] = []
 
     for (let recipient of recipients) {
-      recipient = recipient.replace(/\s+/g, "")
+      recipient = recipient.replace(/\s+/g, '')
       const sms = await this.smsModel.create({
         user: device.user,
         device: device._id,
@@ -1037,7 +1089,7 @@ export class GatewayService {
         android: smsAndroidConfig(smsData.scheduledAt),
       }
       fcmMessages.push(fcmMessage)
-      smsIds.push(sms._id)
+      smsIds.push(String(sms._id))
     }
 
     // Check if we should use the queue
@@ -1088,7 +1140,11 @@ export class GatewayService {
           ...(warning && { warning }),
         }
       } catch (e) {
-        await this.releaseDeviceDispatch(device._id, reservation, jobsKeptAfter(e))
+        await this.releaseDeviceDispatch(
+          device._id,
+          reservation,
+          jobsKeptAfter(e),
+        )
         await this.smsBatchModel.findByIdAndUpdate(smsBatch._id, {
           $set: { error: e.message },
         })
@@ -1255,7 +1311,7 @@ export class GatewayService {
     const fcmMessagesWithDelays: Array<{
       message: Message
       scheduledTime?: number
-      smsId: Types.ObjectId
+      smsId: string
     }> = []
     // The build the device was on when queued; the status report replaces it
     const queuedAppVersion = appVersionMetadata(device)
@@ -1290,7 +1346,7 @@ export class GatewayService {
           : new Date(smsData.scheduledAt).getTime()
 
       for (let recipient of recipients) {
-        recipient = recipient.replace(/\s+/g, "")
+        recipient = recipient.replace(/\s+/g, '')
         smsDocumentsToInsert.push({
           user: device.user,
           device: device._id,
@@ -1315,11 +1371,14 @@ export class GatewayService {
 
     const insertChunkSize = 500
     const insertedSmsDocs: any[] = []
-    const hasInsertMany = typeof (this.smsModel as any).insertMany === 'function'
+    const hasInsertMany =
+      typeof (this.smsModel as any).insertMany === 'function'
     for (let i = 0; i < smsDocumentsToInsert.length; i += insertChunkSize) {
       const chunk = smsDocumentsToInsert.slice(i, i + insertChunkSize)
       if (hasInsertMany) {
-        const insertedChunk = await (this.smsModel as any).insertMany(chunk, { ordered: true })
+        const insertedChunk = await (this.smsModel as any).insertMany(chunk, {
+          ordered: true,
+        })
         insertedSmsDocs.push(...insertedChunk)
         continue
       }
@@ -1371,9 +1430,9 @@ export class GatewayService {
 
     // Check if we should use the queue
     if (this.smsQueueService.isQueueEnabled()) {
-      const addedJobs: Job[] = []
+      const addedJobs: BackgroundJobEntity[] = []
       // Jobs a failed enqueue could not roll back
-      const keptJobs: Job[] = []
+      const keptJobs: BackgroundJobEntity[] = []
       let reservation = NO_RESERVATION
       try {
         await this.smsBatchModel.findByIdAndUpdate(smsBatch._id, {
@@ -1383,7 +1442,7 @@ export class GatewayService {
         // Group messages by scheduled time (undefined means immediate, group together)
         const messagesBySchedule = new Map<
           number | undefined,
-          { messages: Message[]; smsIds: Types.ObjectId[] }
+          { messages: Message[]; smsIds: string[] }
         >()
         for (const { message, scheduledTime, smsId } of fcmMessagesWithDelays) {
           if (!messagesBySchedule.has(scheduledTime)) {
@@ -1431,7 +1490,11 @@ export class GatewayService {
           )
         }
 
-        for (const { messages: groupMessages, delayMs, plan } of plannedGroups) {
+        for (const {
+          messages: groupMessages,
+          delayMs,
+          plan,
+        } of plannedGroups) {
           try {
             addedJobs.push(
               ...(await this.smsQueueService.addSendSmsJob(
@@ -1528,7 +1591,6 @@ export class GatewayService {
             .markMilestone(userIdOf(device.user), 'firstSmsAt')
             .catch(() => undefined)
         }
-
       } catch (e) {
         console.log('Failed to send SMS: FCM')
         console.log(e)
@@ -1591,7 +1653,9 @@ export class GatewayService {
     // Type checks matter: without a global ValidationPipe the body is not
     // coerced, and these fields flow into query filters.
     if (isMalformedReceivedSms(dto.sender, dto.message)) {
-      console.error(`receiveSMS: Invalid received SMS data (sender: ${dto.sender}, message: ${dto.message}) (receivedAt: ${dto.receivedAt}, receivedAtInMillis: ${dto.receivedAtInMillis})`)
+      console.error(
+        `receiveSMS: Invalid received SMS data (sender: ${dto.sender}, message: ${dto.message}) (receivedAt: ${dto.receivedAt}, receivedAtInMillis: ${dto.receivedAtInMillis})`,
+      )
       throw new HttpException(
         {
           success: false,
@@ -1616,10 +1680,7 @@ export class GatewayService {
       1,
     )
 
-    const receivedAt = resolveReceivedAt(
-      dto.receivedAtInMillis,
-      dto.receivedAt,
-    )
+    const receivedAt = resolveReceivedAt(dto.receivedAtInMillis, dto.receivedAt)
 
     // Narrowed here, not only in isMalformedReceivedSms, so the filter below
     // provably takes strings and never a query operator object.
@@ -1833,13 +1894,10 @@ export class GatewayService {
     page = 1,
     limit = 50,
   ): Promise<{ data: any[]; meta: any }> {
-    const liveDevices = await this.deviceModel.find(
-      { user: user._id },
-      '_id',
-    )
+    const liveDevices = await this.deviceModel.find({ user: user._id }, '_id')
     const liveDeviceIds = liveDevices.map((d) => d._id)
 
-    let scopedDeviceIds = liveDeviceIds
+    let scopedDeviceIds: string[] = liveDeviceIds.map(String)
     if (filters.deviceIds?.length) {
       const liveSet = new Set(liveDeviceIds.map(String))
       const unknown = filters.deviceIds.find((id) => !liveSet.has(String(id)))
@@ -1922,7 +1980,10 @@ export class GatewayService {
 
       const data = await this.smsModel
         .find(findQuery, null, { sort, limit: limit + 1 })
-        .populate({ path: 'device', select: '_id name brand model buildId enabled' })
+        .populate({
+          path: 'device',
+          select: '_id name brand model buildId enabled',
+        })
         .lean<LeanSMS[]>()
 
       const hasMore = data.length > limit
@@ -1945,7 +2006,10 @@ export class GatewayService {
     const total = await this.smsModel.countDocuments(query)
     const data = await this.smsModel
       .find(query, null, { sort, limit, skip })
-      .populate({ path: 'device', select: '_id name brand model buildId enabled' })
+      .populate({
+        path: 'device',
+        select: '_id name brand model buildId enabled',
+      })
       .lean<LeanSMS[]>()
 
     // nextCursor here too, so a poller can enter keyset mode from its first
@@ -1982,9 +2046,8 @@ export class GatewayService {
     dto: UpdateSMSStatusDTO,
     sdkClient?: string,
   ): Promise<any> {
+    const device = await this.deviceModel.findById(deviceId)
 
-    const device = await this.deviceModel.findById(deviceId);
-    
     if (!device) {
       throw new HttpException(
         {
@@ -1992,9 +2055,9 @@ export class GatewayService {
           error: 'Device not found',
         },
         HttpStatus.NOT_FOUND,
-      );
+      )
     }
-    
+
     // Only what the phone can report; anything else would be stored as a
     // status no reader knows. 400 is final for the phone, so it stops retrying.
     const normalizedStatus = String(dto.status ?? '').toLowerCase()
@@ -2016,8 +2079,8 @@ export class GatewayService {
 
     // Only a real id reaches the query; the body is not validated upstream
     const smsId =
-      typeof dto.smsId === 'string' && Types.ObjectId.isValid(dto.smsId)
-        ? new Types.ObjectId(dto.smsId)
+      typeof dto.smsId === 'string' && isDatabaseId(dto.smsId)
+        ? dto.smsId.toLowerCase()
         : null
     const readMessage = () =>
       this.smsModel.findById(smsId).select('+metadata').lean()
@@ -2031,9 +2094,9 @@ export class GatewayService {
           error: 'SMS not found',
         },
         HttpStatus.NOT_FOUND,
-      );
+      )
     }
-    
+
     // Verify the SMS belongs to this device
     if (sms.device.toString() !== deviceId) {
       throw new HttpException(
@@ -2042,7 +2105,7 @@ export class GatewayService {
           error: 'SMS does not belong to this device',
         },
         HttpStatus.FORBIDDEN,
-      );
+      )
     }
 
     const reportedAt = resolveReportedAt(
@@ -2052,16 +2115,27 @@ export class GatewayService {
           ? dto.deliveredAtInMillis
           : dto.failedAtInMillis,
     )
-    const partReport = resolvePartReport(dto as unknown as Record<string, unknown>)
+    const partReport = resolvePartReport(
+      dto as unknown as Record<string, unknown>,
+    )
     // Its own write: a repeat returns below before anything is written
-    await this.storePartReport(sms, device, normalizedStatus, reportedAt, partReport)
+    await this.storePartReport(
+      sms,
+      device,
+      normalizedStatus,
+      reportedAt,
+      partReport,
+    )
 
     let report: StatusReport = {
       status: normalizedStatus,
       at: reportedAt,
       code: dto.errorCode != null ? String(dto.errorCode) : undefined,
-      message: typeof dto.errorMessage === 'string' ? dto.errorMessage : undefined,
-      ...(partReport.partCount !== undefined && { partCount: partReport.partCount }),
+      message:
+        typeof dto.errorMessage === 'string' ? dto.errorMessage : undefined,
+      ...(partReport.partCount !== undefined && {
+        partCount: partReport.partCount,
+      }),
     }
     const verdict =
       // Merged uploads may hide the final report, so only per-part ones count
@@ -2092,9 +2166,9 @@ export class GatewayService {
     for (const [key, value] of Object.entries(
       appVersionMetadata(device, sdkClient),
     )) {
-      telemetry[`metadata.${key}`] = value;
+      telemetry[`metadata.${key}`] = value
     }
-    
+
     // What the phone did before the radio: both are reported on every status
     // for the same send, so a later report just restates them
     const pushReceivedAt = resolveReportedAt(dto.pushReceivedAtInMillis)
@@ -2159,7 +2233,10 @@ export class GatewayService {
       if (decision.kind === 'history') {
         // An older failure changes no status, so it does not count as an update
         const result = await this.smsModel.updateOne(
-          { ...unchangedSince(sms), ...notRecordedYet(decision.entries, report) },
+          {
+            ...unchangedSince(sms),
+            ...notRecordedYet(decision.entries, report),
+          },
           [errorHistoryAppendStage(decision.entries)],
           { timestamps: false, updatePipeline: true },
         )
@@ -2196,7 +2273,9 @@ export class GatewayService {
         {
           returnDocument: 'after',
           timestamps:
-            decision.statusChanged || decision.writeStatus || 'failedAt' in decision.set,
+            decision.statusChanged ||
+            decision.writeStatus ||
+            'failedAt' in decision.set,
           ...(history && { updatePipeline: true }),
         },
       )
@@ -2214,7 +2293,9 @@ export class GatewayService {
               user: device.user,
               event: STATUS_EVENTS[decision.status],
             }),
-          ).catch((error) => console.error('Failed to trigger webhook event:', error))
+          ).catch((error) =>
+            console.error('Failed to trigger webhook event:', error),
+          )
         } catch (error) {
           console.error('Failed to trigger webhook event:', error)
         }
@@ -2300,9 +2381,9 @@ export class GatewayService {
 
   async getSmsPermissionStatus(user: User) {
     return loadSmsPermissionStatus(
-      this.smsModel as any,
-      this.deviceModel,
-      user._id as Types.ObjectId,
+      this.smsRepository,
+      this.deviceRepository,
+      String(user._id).toLowerCase(),
       new Date(),
       { includeHeartbeat: true },
     )
@@ -2316,10 +2397,10 @@ export class GatewayService {
     dto: UpdateSMSStatusDTO,
   ): Promise<any> {
     const smsId =
-      typeof dto.smsId === 'string' && Types.ObjectId.isValid(dto.smsId)
-        ? new Types.ObjectId(dto.smsId)
+      typeof dto.smsId === 'string' && isDatabaseId(dto.smsId)
+        ? dto.smsId.toLowerCase()
         : null
-    if (!smsId || !Types.ObjectId.isValid(deviceId)) {
+    if (!smsId || !isDatabaseId(deviceId)) {
       throw new HttpException(
         { success: false, error: 'SMS not found' },
         HttpStatus.NOT_FOUND,
@@ -2341,7 +2422,7 @@ export class GatewayService {
     const updated = await this.smsModel.findOneAndUpdate(
       {
         _id: smsId,
-        device: new Types.ObjectId(deviceId),
+        device: deviceId.toLowerCase(),
         status: { $in: ['pending', 'dispatched', 'unknown'] },
         // A repeat of the same report changes nothing and adds no second entry
         errorCode: { $ne: SEND_INTERRUPTED_ERROR_CODE },
@@ -2356,7 +2437,10 @@ export class GatewayService {
         {
           $set: {
             dispatchAttempts: {
-              $max: [{ $ifNull: ['$dispatchAttempts', 0] }, MAX_DISPATCH_ATTEMPTS],
+              $max: [
+                { $ifNull: ['$dispatchAttempts', 0] },
+                MAX_DISPATCH_ATTEMPTS,
+              ],
             },
           },
         },
@@ -2390,12 +2474,12 @@ export class GatewayService {
   // Scoped to the device from the route so a message is only reachable through
   // the device that owns it. A mismatch is reported as not found.
   async getSMSById(deviceId: string, smsId: string): Promise<any> {
-    const sms = Types.ObjectId.isValid(smsId)
+    const sms = isDatabaseId(smsId)
       ? await this.smsModel.findOne({
-          _id: new Types.ObjectId(smsId),
-          device: new Types.ObjectId(deviceId),
+          _id: smsId.toLowerCase(),
+          device: deviceId.toLowerCase(),
         })
-      : null;
+      : null
 
     if (!sms) {
       throw new HttpException(
@@ -2404,19 +2488,19 @@ export class GatewayService {
           error: 'SMS not found',
         },
         HttpStatus.NOT_FOUND,
-      );
+      )
     }
 
     return presentSms(sms)
   }
 
   async getSmsBatchById(deviceId: string, smsBatchId: string): Promise<any> {
-    const smsBatch = Types.ObjectId.isValid(smsBatchId)
+    const smsBatch = isDatabaseId(smsBatchId)
       ? await this.smsBatchModel.findOne({
           _id: smsBatchId,
-          device: new Types.ObjectId(deviceId),
+          device: deviceId.toLowerCase(),
         } as any)
-      : null;
+      : null
 
     if (!smsBatch) {
       throw new HttpException(
@@ -2425,20 +2509,20 @@ export class GatewayService {
           error: 'SMS batch not found',
         },
         HttpStatus.NOT_FOUND,
-      );
+      )
     }
 
     // Find all SMS messages that belong to this batch
-    const smsMessages = await this.smsModel.find({ 
-      smsBatch: new Types.ObjectId(smsBatchId),
-      device: smsBatch.device
-    });
+    const smsMessages = await this.smsModel.find({
+      smsBatch: smsBatchId.toLowerCase(),
+      device: smsBatch.device,
+    })
 
     // Return both the batch and its SMS messages
     return {
       batch: presentSmsBatch(smsBatch),
       messages: smsMessages.map((sms) => presentSms(sms)),
-    };
+    }
   }
 
   // Hands the phone the messages its push may have missed. Each claim is one
@@ -2482,7 +2566,11 @@ export class GatewayService {
         _id: deviceId,
         $or: [
           { lastPendingPollAt: { $exists: false } },
-          { lastPendingPollAt: { $lt: new Date(now.getTime() - POLL_COOLDOWN_MS) } },
+          {
+            lastPendingPollAt: {
+              $lt: new Date(now.getTime() - POLL_COOLDOWN_MS),
+            },
+          },
         ],
       },
       { $set: { lastPendingPollAt: now } },
@@ -2561,7 +2649,9 @@ export class GatewayService {
       ? Math.min(CLAIM_LIMIT, Math.max(1, requested))
       : CLAIM_LIMIT
     const source =
-      typeof input?.source === 'string' ? input.source.trim().slice(0, 32) : undefined
+      typeof input?.source === 'string'
+        ? input.source.trim().slice(0, 32)
+        : undefined
     const data = await this.takeClaimableMessages(deviceId, now, limit, {
       installId,
       source,
@@ -2572,8 +2662,9 @@ export class GatewayService {
     })
     const more =
       data.length === limit &&
-      (await this.smsModel.exists(pendingRecoveryFilter(deviceId, now, installId))) !==
-        null
+      (await this.smsModel.exists(
+        pendingRecoveryFilter(deviceId, now, installId),
+      )) !== null
     if (data.length > 0) {
       console.log(
         `claim: device ${deviceId}, source ${source ?? 'none'}, limit ${limit}, returned ${data.length}, more ${more}`,
@@ -2604,7 +2695,9 @@ export class GatewayService {
             ...(pull
               ? {
                   'metadata.handedTo': pull.installId,
-                  'metadata.claimableAt': new Date(now.getTime() + pull.leaseMs),
+                  'metadata.claimableAt': new Date(
+                    now.getTime() + pull.leaseMs,
+                  ),
                   'metadata.transport': 'pull',
                   ...(pull.source && { 'metadata.claimSource': pull.source }),
                 }
@@ -2612,11 +2705,18 @@ export class GatewayService {
           },
           // Only the timeout note can be on a claimable message. Without a
           // claim time the row waits 30 minutes before it is offered again.
-          $unset: { errorMessage: '', ...(!pull && { 'metadata.claimableAt': '' }) },
+          $unset: {
+            errorMessage: '',
+            ...(!pull && { 'metadata.claimableAt': '' }),
+          },
           $inc: { dispatchAttempts: 1 },
         },
         // metadata is select: false and holds the mapped SIM for slot requests
-        { returnDocument: 'before', sort: { requestedAt: 1 }, projection: '+metadata' },
+        {
+          returnDocument: 'before',
+          sort: { requestedAt: 1 },
+          projection: '+metadata',
+        },
       )
       if (!sms) break
       claimed.push(toRecoveryPayload(sms))
@@ -2624,8 +2724,13 @@ export class GatewayService {
       if (sms.dispatchedAt && !sms.metadata?.recoveredAt) {
         firstDispatches.push({
           updateOne: {
-            filter: { _id: sms._id, 'metadata.firstDispatchedAt': { $exists: false } },
-            update: { $set: { 'metadata.firstDispatchedAt': sms.dispatchedAt } },
+            filter: {
+              _id: sms._id,
+              'metadata.firstDispatchedAt': { $exists: false },
+            },
+            update: {
+              $set: { 'metadata.firstDispatchedAt': sms.dispatchedAt },
+            },
           },
         })
       }
@@ -2656,7 +2761,7 @@ export class GatewayService {
   async heartbeat(
     deviceId: string,
     input: HeartbeatInputDTO,
-    apiKeyId?: Types.ObjectId | string,
+    apiKeyId?: unknown,
   ): Promise<HeartbeatResponseDTO> {
     const device = await this.deviceModel.findById(deviceId, {
       '+apiKey': 1,
@@ -2705,7 +2810,10 @@ export class GatewayService {
     }
 
     // Update batteryInfo if provided
-    if (input.batteryPercentage !== undefined || input.isCharging !== undefined) {
+    if (
+      input.batteryPercentage !== undefined ||
+      input.isCharging !== undefined
+    ) {
       if (input.batteryPercentage !== undefined) {
         updateData['batteryInfo.percentage'] = input.batteryPercentage
       }
@@ -2722,7 +2830,10 @@ export class GatewayService {
     }
 
     // Update appVersionInfo if provided
-    if (input.appVersionName !== undefined || input.appVersionCode !== undefined) {
+    if (
+      input.appVersionName !== undefined ||
+      input.appVersionCode !== undefined
+    ) {
       if (input.appVersionName !== undefined) {
         updateData['appVersionInfo.versionName'] = input.appVersionName
       }
@@ -2733,10 +2844,16 @@ export class GatewayService {
     }
 
     // Builds from 2.8.0 on report upgrades only here, so keep the device fields current too.
-    if (input.appVersionName && device.appVersionName !== input.appVersionName) {
+    if (
+      input.appVersionName &&
+      device.appVersionName !== input.appVersionName
+    ) {
       updateData.appVersionName = input.appVersionName
     }
-    if (input.appVersionCode && device.appVersionCode !== input.appVersionCode) {
+    if (
+      input.appVersionCode &&
+      device.appVersionCode !== input.appVersionCode
+    ) {
       updateData.appVersionCode = input.appVersionCode
     }
 
@@ -2881,7 +2998,10 @@ export class GatewayService {
         updateData['pullInfo.pullCapable'] = input.pullCapable === true
       }
       const lastPush = new Date(Number(input.lastPushReceivedAt))
-      if (input.lastPushReceivedAt !== undefined && !Number.isNaN(lastPush.getTime())) {
+      if (
+        input.lastPushReceivedAt !== undefined &&
+        !Number.isNaN(lastPush.getTime())
+      ) {
         updateData['pullInfo.lastPushReceivedAt'] = lastPush
       }
       const skipCount = Number(input.dedupeSkipCount)

@@ -2,8 +2,10 @@ import { MailService } from './mail.service'
 import { EmailTemplatesService } from './email-templates.service'
 
 const build = () => {
-  const mailerService: any = { sendMail: jest.fn().mockResolvedValue(undefined) }
-  const sentEmailModel: any = { create: jest.fn().mockResolvedValue({}) }
+  const mailerService: any = {
+    sendMail: jest.fn().mockResolvedValue(undefined),
+  }
+  const sentEmailModel: any = { save: jest.fn().mockResolvedValue({}) }
   return {
     service: new MailService(
       mailerService,
@@ -132,8 +134,12 @@ describe('MailService', () => {
 
   describe('delivery results', () => {
     const quiet = (service: MailService) => {
-      jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined)
-      jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined)
+      jest
+        .spyOn((service as any).logger, 'error')
+        .mockImplementation(() => undefined)
+      jest
+        .spyOn((service as any).logger, 'warn')
+        .mockImplementation(() => undefined)
     }
 
     it('saves a sent result with the provider message id', async () => {
@@ -154,7 +160,7 @@ describe('MailService', () => {
         { userId: 'u1', category: 'auth', meta: { a: 1 } },
       )
 
-      const doc = sentEmailModel.create.mock.calls[0][0]
+      const doc = sentEmailModel.save.mock.calls[0][0]
       expect(doc).toMatchObject({
         source: 'api',
         category: 'auth',
@@ -190,12 +196,12 @@ describe('MailService', () => {
         ),
       ).resolves.toBeUndefined()
 
-      expect(sentEmailModel.create.mock.calls[0][0]).toMatchObject({
+      expect(sentEmailModel.save.mock.calls[0][0]).toMatchObject({
         status: 'failed',
         error: 'smtp down',
       })
       expect(
-        sentEmailModel.create.mock.calls[0][0].providerMessageId,
+        sentEmailModel.save.mock.calls[0][0].providerMessageId,
       ).toBeUndefined()
     })
 
@@ -216,7 +222,7 @@ describe('MailService', () => {
       expect(mailerService.sendMail.mock.calls[0][0].context).toMatchObject({
         message,
       })
-      const { html } = sentEmailModel.create.mock.calls[0][0]
+      const { html } = sentEmailModel.save.mock.calls[0][0]
       expect(html).toContain('[redacted]')
       expect(html).not.toContain('482913')
     })
@@ -230,7 +236,7 @@ describe('MailService', () => {
         { category: 'auth' },
       )
 
-      expect(sentEmailModel.create.mock.calls[0][0]).toMatchObject({
+      expect(sentEmailModel.save.mock.calls[0][0]).toMatchObject({
         status: 'sent',
         html: null,
       })
@@ -239,7 +245,7 @@ describe('MailService', () => {
     it('does not throw when saving the result fails', async () => {
       const { service, mailerService, sentEmailModel } = build()
       quiet(service)
-      sentEmailModel.create.mockRejectedValue(new Error('db down'))
+      sentEmailModel.save.mockRejectedValue(new Error('db down'))
 
       await expect(
         service.sendEmailFromTemplate(
@@ -260,11 +266,16 @@ describe('MailService', () => {
       mailerService.sendMail.mockResolvedValue({ response: '250 Ok abc-1' })
 
       await service.sendEmail(
-        { to: 'ada@example.com', subject: 'Hi', html: '<p>Hi</p>', from: undefined },
+        {
+          to: 'ada@example.com',
+          subject: 'Hi',
+          html: '<p>Hi</p>',
+          from: undefined,
+        },
         { category: 'other', type: 'plain' },
       )
 
-      expect(sentEmailModel.create.mock.calls[0][0]).toMatchObject({
+      expect(sentEmailModel.save.mock.calls[0][0]).toMatchObject({
         type: 'plain',
         html: '<p>Hi</p>',
         status: 'sent',
@@ -279,23 +290,28 @@ describe('MailService.sendTemplated', () => {
   const env = { ...process.env }
 
   const setup = ({
-    user = { _id: userId, email: 'ada@example.com', name: 'ADA LOVELACE' } as any,
+    user = {
+      _id: userId,
+      email: 'ada@example.com',
+      name: 'ADA LOVELACE',
+    } as any,
     suppressed = false,
     overrides = [] as any[],
   } = {}) => {
     const mailerService: any = {
       sendMail: jest.fn().mockResolvedValue({ response: '250 Ok abc-1' }),
     }
-    const sentEmailModel: any = { create: jest.fn().mockResolvedValue({}) }
-    const lean = jest.fn().mockResolvedValue(user)
-    const userModel: any = { findById: jest.fn(() => ({ lean })) }
+    const sentEmailModel: any = { save: jest.fn().mockResolvedValue({}) }
+    const userModel: any = { findOneBy: jest.fn().mockResolvedValue(user) }
     const suppressionModel: any = {
-      exists: jest.fn().mockResolvedValue(suppressed ? { _id: 'x' } : null),
+      existsBy: jest.fn().mockResolvedValue(suppressed),
     }
     const templates = new EmailTemplatesService({
-      find: jest.fn(() => ({ lean: jest.fn().mockResolvedValue(overrides) })),
+      find: jest.fn().mockResolvedValue(overrides),
     } as any)
-    jest.spyOn((templates as any).logger, 'warn').mockImplementation(() => undefined)
+    jest
+      .spyOn((templates as any).logger, 'warn')
+      .mockImplementation(() => undefined)
     const service = new MailService(
       mailerService,
       sentEmailModel,
@@ -347,7 +363,7 @@ describe('MailService.sendTemplated', () => {
     expect(mail.text).toContain('482913')
     expect(mail.html).toContain('<!DOCTYPE html>')
 
-    const doc = sentEmailModel.create.mock.calls[0][0]
+    const doc = sentEmailModel.save.mock.calls[0][0]
     expect(doc).toMatchObject({
       category: 'account',
       type: 'T2',
@@ -377,7 +393,7 @@ describe('MailService.sendTemplated', () => {
 
     await sendT2(service)
 
-    expect(sentEmailModel.create.mock.calls[0][0]).toMatchObject({
+    expect(sentEmailModel.save.mock.calls[0][0]).toMatchObject({
       subject: 'Reset it',
       meta: { templateVersion: 3 },
     })
@@ -397,7 +413,7 @@ describe('MailService.sendTemplated', () => {
     await expect(sendT2(service)).resolves.toBe('skipped')
 
     expect(mailerService.sendMail).not.toHaveBeenCalled()
-    expect(sentEmailModel.create.mock.calls[0][0]).toMatchObject({
+    expect(sentEmailModel.save.mock.calls[0][0]).toMatchObject({
       status: 'skipped',
       error: reason,
       type: 'T2',
@@ -406,7 +422,11 @@ describe('MailService.sendTemplated', () => {
 
   it('still sends a password reset while deletion is pending', async () => {
     const { service, mailerService } = setup({
-      user: { _id: userId, email: 'a@example.com', accountDeletionRequestedAt: new Date() },
+      user: {
+        _id: userId,
+        email: 'a@example.com',
+        accountDeletionRequestedAt: new Date(),
+      },
     })
 
     await expect(sendT2(service)).resolves.toBe('sent')
@@ -415,7 +435,11 @@ describe('MailService.sendTemplated', () => {
 
   it('skips a non-essential email while deletion is pending', async () => {
     const { service, mailerService, sentEmailModel } = setup({
-      user: { _id: userId, email: 'a@example.com', accountDeletionRequestedAt: new Date() },
+      user: {
+        _id: userId,
+        email: 'a@example.com',
+        accountDeletionRequestedAt: new Date(),
+      },
     })
 
     await expect(
@@ -427,7 +451,7 @@ describe('MailService.sendTemplated', () => {
     ).resolves.toBe('skipped')
 
     expect(mailerService.sendMail).not.toHaveBeenCalled()
-    expect(sentEmailModel.create.mock.calls[0][0]).toMatchObject({
+    expect(sentEmailModel.save.mock.calls[0][0]).toMatchObject({
       status: 'skipped',
       error: 'not_eligible',
       type: 'V2',
@@ -448,7 +472,7 @@ describe('MailService.sendTemplated', () => {
     ).resolves.toBe('skipped')
 
     expect(mailerService.sendMail).not.toHaveBeenCalled()
-    expect(sentEmailModel.create.mock.calls[0][0]).toMatchObject({
+    expect(sentEmailModel.save.mock.calls[0][0]).toMatchObject({
       status: 'skipped',
       error: 'disabled',
       type: 'V2',
@@ -472,7 +496,9 @@ describe('MailService.sendTemplated', () => {
 
     await sendT2(service)
 
-    expect(suppressionModel.exists).toHaveBeenCalledWith({ email: 'ada@example.com' })
+    expect(suppressionModel.existsBy).toHaveBeenCalledWith({
+      email: 'ada@example.com',
+    })
   })
 
   it('ignores the product email preference for account notices', async () => {
@@ -489,11 +515,13 @@ describe('MailService.sendTemplated', () => {
 
   it('logs a failed send without throwing', async () => {
     const { service, mailerService, sentEmailModel } = setup()
-    jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined)
+    jest
+      .spyOn((service as any).logger, 'error')
+      .mockImplementation(() => undefined)
     mailerService.sendMail.mockRejectedValue(new Error('smtp down'))
 
     await expect(sendT2(service)).resolves.toBe('failed')
-    expect(sentEmailModel.create.mock.calls[0][0]).toMatchObject({
+    expect(sentEmailModel.save.mock.calls[0][0]).toMatchObject({
       status: 'failed',
       error: 'smtp down',
     })

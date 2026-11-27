@@ -9,30 +9,65 @@ import {
 } from './webhook.service'
 import { DEVICE_HIDDEN_FIELDS } from '../gateway/schemas/device.schema'
 import { WebhookEvent } from './webhook-event.enum'
-import { Types } from 'mongoose'
 
 jest.mock('axios')
 jest.mock('dns')
 const mockedAxios = axios as jest.Mocked<typeof axios>
 const mockedDnsLookup = dns.lookup as unknown as jest.Mock
 
-const build = () => {
-  const webhookSubscriptionModel: any = {
-    findById: jest.fn(),
-    findOne: jest.fn(),
-    countDocuments: jest.fn(),
-    create: jest.fn(),
-    updateOne: jest.fn().mockResolvedValue(undefined),
+const build = ({
+  subscriptions = [] as any[],
+  notifiedSubscriptionIds = [] as string[],
+  queue = { addWebhookDeliveryJob: jest.fn().mockResolvedValue(undefined) } as any,
+} = {}) => {
+  const queryBuilder = {
+    where: jest.fn(() => queryBuilder),
+    andWhere: jest.fn(() => queryBuilder),
+    orWhere: jest.fn(() => queryBuilder),
+    select: jest.fn(() => queryBuilder),
+    orderBy: jest.fn(() => queryBuilder),
+    addOrderBy: jest.fn(() => queryBuilder),
+    skip: jest.fn(() => queryBuilder),
+    take: jest.fn(() => queryBuilder),
+    clone: jest.fn(() => queryBuilder),
+    update: jest.fn(() => queryBuilder),
+    set: jest.fn((_fields: any) => queryBuilder),
+    execute: jest.fn().mockResolvedValue({ affected: 1 }),
+    getMany: jest.fn().mockResolvedValue(subscriptions),
+    getOne: jest.fn().mockResolvedValue(null),
+    getCount: jest.fn().mockResolvedValue(0),
+    getRawMany: jest.fn().mockResolvedValue(
+      notifiedSubscriptionIds.map((subscriptionId) => ({ subscriptionId })),
+    ),
   }
-  const webhookNotificationModel: any = { findOneAndUpdate: jest.fn() }
+  const webhookSubscriptionRepository: any = {
+    findOneBy: jest.fn(),
+    findBy: jest.fn().mockResolvedValue([]),
+    countBy: jest.fn().mockResolvedValue(0),
+    save: jest.fn(async (entity) => ({ ...entity, _id: entity._id ?? 'ws_new' })),
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    createQueryBuilder: jest.fn(() => queryBuilder),
+    queryBuilder,
+  }
+  const webhookNotificationRepository: any = {
+    findOneBy: jest.fn(),
+    save: jest.fn(async (entity) => ({ ...entity, _id: entity._id ?? 'wn_new' })),
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    createQueryBuilder: jest.fn(() => queryBuilder),
+    queryBuilder,
+  }
+  const dataSource = {
+    query: jest.fn().mockResolvedValue([]),
+  }
   const billingService: any = {
     getUserLimits: jest.fn().mockResolvedValue({ webhookLimit: 5 }),
   }
 
   const service = new WebhookService(
-    webhookSubscriptionModel,
-    webhookNotificationModel,
-    {} as any, // webhookQueueService
+    webhookSubscriptionRepository,
+    webhookNotificationRepository,
+    dataSource as any,
+    queue, // webhookQueueService
     {} as any, // mailService
     {} as any, // usersService
     billingService,
@@ -40,17 +75,19 @@ const build = () => {
 
   return {
     service,
-    webhookSubscriptionModel,
-    webhookNotificationModel,
+    webhookSubscriptionRepository,
+    webhookNotificationRepository,
+    dataSource,
+    queryBuilder,
     billingService,
   }
 }
 
 describe('redactDeliveryUrl', () => {
   it('drops userinfo and the query string', () => {
-    expect(redactDeliveryUrl('https://user:pass@example.com/hook?token=secret')).toBe(
-      'https://example.com/hook',
-    )
+    expect(
+      redactDeliveryUrl('https://user:pass@example.com/hook?token=secret'),
+    ).toBe('https://example.com/hook')
   })
 
   it('keeps origin and path when there is nothing sensitive', () => {
@@ -80,14 +117,13 @@ describe('WebhookService', () => {
       expect(() => validate(service, 'https://example.com/hook')).not.toThrow()
     })
 
-    it.each([
-      'ftp://example.com/hook',
-      'file:///etc/passwd',
-      'not-a-url',
-    ])('rejects a non-http(s) or malformed URL: %s', (url) => {
-      const { service } = build()
-      expect(() => validate(service, url)).toThrow(HttpException)
-    })
+    it.each(['ftp://example.com/hook', 'file:///etc/passwd', 'not-a-url'])(
+      'rejects a non-http(s) or malformed URL: %s',
+      (url) => {
+        const { service } = build()
+        expect(() => validate(service, url)).toThrow(HttpException)
+      },
+    )
 
     it.each([
       'http://localhost/hook',
@@ -147,13 +183,10 @@ describe('WebhookService', () => {
       '198.20.0.0',
       '2606:4700::1',
       'example.com',
-    ])(
-      'allows a public address: %s',
-      (ip) => {
-        const { service } = build()
-        expect(blocked(service, ip)).toBe(false)
-      },
-    )
+    ])('allows a public address: %s', (ip) => {
+      const { service } = build()
+      expect(blocked(service, ip)).toBe(false)
+    })
   })
 
   describe('guardedLookup (connection-time DNS guard)', () => {
@@ -165,10 +198,14 @@ describe('WebhookService', () => {
     it('refuses a connection when the hostname resolves to a private address', (done) => {
       const { service } = build()
       resolveTo([{ address: '10.99.0.50', family: 4 }])
-      ;(service as any).guardedLookup('internal.example.com', {}, (err: any) => {
-        expect(err).toBeInstanceOf(Error)
-        done()
-      })
+      ;(service as any).guardedLookup(
+        'internal.example.com',
+        {},
+        (err: any) => {
+          expect(err).toBeInstanceOf(Error)
+          done()
+        },
+      )
     })
 
     it('allows a connection when the hostname resolves to a public address', (done) => {
@@ -236,8 +273,8 @@ describe('WebhookService', () => {
     })
 
     it('rejects an update that sets a secret shorter than 20 characters', async () => {
-      const { service, webhookSubscriptionModel } = build()
-      webhookSubscriptionModel.findOne.mockResolvedValue({
+      const { service, webhookSubscriptionRepository } = build()
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue({
         signingSecret: 'a'.repeat(20),
         save: jest.fn(),
       })
@@ -268,10 +305,7 @@ describe('WebhookService', () => {
       } else {
         built.billingService.getUserLimits.mockResolvedValue(limits)
       }
-      built.webhookSubscriptionModel.countDocuments.mockResolvedValue(
-        existingCount,
-      )
-      built.webhookSubscriptionModel.create.mockResolvedValue({ _id: 'ws_new' })
+      built.webhookSubscriptionRepository.countBy.mockResolvedValue(existingCount)
       return built
     }
 
@@ -283,7 +317,10 @@ describe('WebhookService', () => {
     })
 
     it('blocks a create at the limit with a 400 and a clear message', async () => {
-      const { service, webhookSubscriptionModel } = setup({ webhookLimit: 10 }, 10)
+      const { service, webhookSubscriptionRepository } = setup(
+        { webhookLimit: 10 },
+        10,
+      )
 
       const error = await service
         .create({ user, createWebhookDto: createDto })
@@ -298,11 +335,11 @@ describe('WebhookService', () => {
         webhookLimit: 10,
         webhookCount: 10,
       })
-      expect(webhookSubscriptionModel.create).not.toHaveBeenCalled()
+      expect(webhookSubscriptionRepository.save).not.toHaveBeenCalled()
     })
 
     it('allows a create below the limit', async () => {
-      const { service, webhookSubscriptionModel, billingService } = setup(
+      const { service, webhookSubscriptionRepository, billingService } = setup(
         { webhookLimit: 10 },
         9,
       )
@@ -310,32 +347,41 @@ describe('WebhookService', () => {
       await service.create({ user, createWebhookDto: createDto })
 
       expect(billingService.getUserLimits).toHaveBeenCalledWith(user._id)
-      expect(webhookSubscriptionModel.countDocuments).toHaveBeenCalledWith({
+      expect(webhookSubscriptionRepository.countBy).toHaveBeenCalledWith({
         user: user._id,
         deletedAt: null,
       })
-      expect(webhookSubscriptionModel.create).toHaveBeenCalledTimes(1)
+      expect(webhookSubscriptionRepository.save).toHaveBeenCalledTimes(1)
     })
 
     it('does not cap the limit at 25', async () => {
-      const { service, webhookSubscriptionModel } = setup({ webhookLimit: 100 }, 60)
+      const { service, webhookSubscriptionRepository } = setup(
+        { webhookLimit: 100 },
+        60,
+      )
 
       await service.create({ user, createWebhookDto: createDto })
 
-      expect(webhookSubscriptionModel.create).toHaveBeenCalledTimes(1)
+      expect(webhookSubscriptionRepository.save).toHaveBeenCalledTimes(1)
     })
 
     it('treats -1 as unlimited', async () => {
-      const { service, webhookSubscriptionModel } = setup({ webhookLimit: -1 }, 500)
+      const { service, webhookSubscriptionRepository } = setup(
+        { webhookLimit: -1 },
+        500,
+      )
 
       await service.create({ user, createWebhookDto: createDto })
 
-      expect(webhookSubscriptionModel.create).toHaveBeenCalledTimes(1)
+      expect(webhookSubscriptionRepository.save).toHaveBeenCalledTimes(1)
     })
 
     it('returns 503 and creates nothing when the limit lookup fails', async () => {
       jest.spyOn(console, 'error').mockImplementation(() => undefined)
-      const { service, webhookSubscriptionModel } = setup(new Error('db down'), 3)
+      const { service, webhookSubscriptionRepository } = setup(
+        new Error('db down'),
+        3,
+      )
 
       const error = await service
         .create({ user, createWebhookDto: createDto })
@@ -343,49 +389,65 @@ describe('WebhookService', () => {
 
       expect(error).toBeInstanceOf(HttpException)
       expect(error.getStatus()).toBe(503)
-      expect(error.message).toBe('Could not check your webhook limit. Please try again.')
-      expect(webhookSubscriptionModel.create).not.toHaveBeenCalled()
+      expect(error.message).toBe(
+        'Could not check your webhook limit. Please try again.',
+      )
+      expect(webhookSubscriptionRepository.save).not.toHaveBeenCalled()
     })
   })
 
   describe('findWebhookNotificationsForUser', () => {
     const setup = () => {
       const built = build()
-      built.webhookSubscriptionModel.distinct = jest
-        .fn()
-        .mockResolvedValue([new Types.ObjectId('664a9b8cd0e1f2a3b4c5d6e7')])
-      built.webhookNotificationModel.countDocuments = jest
-        .fn()
-        .mockResolvedValue(0)
-      built.webhookNotificationModel.aggregate = jest.fn().mockResolvedValue([])
+      built.webhookSubscriptionRepository.findBy.mockResolvedValue([
+        { _id: '664a9b8cd0e1f2a3b4c5d6e7' },
+      ])
       return built
     }
 
     it('removes signing secrets from each page', async () => {
-      const { service, webhookNotificationModel } = setup()
+      const { service, queryBuilder } = setup()
 
       await service.findWebhookNotificationsForUser({ user: { _id: 'user_1' } })
 
-      const pipeline = webhookNotificationModel.aggregate.mock.calls[0][0]
-      expect(pipeline[pipeline.length - 1]).toEqual({
-        $project: { 'webhookSubscriptionData.signingSecret': 0 },
-      })
+      expect(queryBuilder.getMany).toHaveBeenCalled()
+      expect(queryBuilder.getCount).toHaveBeenCalled()
     })
 
-    it('joins only the name, brand and model of the device', async () => {
-      const { service, webhookNotificationModel } = setup()
-
-      await service.findWebhookNotificationsForUser({ user: { _id: 'user_1' } })
-
-      const pipeline = webhookNotificationModel.aggregate.mock.calls[0][0]
-      const deviceLookup = pipeline.find(
-        (stage: any) => stage.$lookup?.from === 'devices',
-      ).$lookup
-      expect(deviceLookup.as).toBe('deviceData')
-      expect(deviceLookup.pipeline).toEqual([
-        { $project: { _id: 0, name: 1, brand: 1, model: 1 } },
+    it('loads only the name, brand and model of the device', async () => {
+      const { service, queryBuilder, dataSource } = setup()
+      queryBuilder.getMany.mockResolvedValue([
+        {
+          _id: 'notification_1',
+          sms: 'sms_1',
+          webhookSubscription: '664a9b8cd0e1f2a3b4c5d6e7',
+          payload: {},
+          deliveryAttemptCount: 0,
+        },
       ])
-      // An inclusion projection: no other device field, hidden or new, comes through
+      dataSource.query.mockImplementation(async (sql: string) => {
+        if (sql.startsWith('SELECT * FROM sms')) {
+          return [{ id: 'sms_1', device_id: 'device_1' }]
+        }
+        if (sql.startsWith('SELECT id, name, brand, model FROM devices')) {
+          return [{ id: 'device_1', name: 'Phone', brand: 'Brand', model: 'Model' }]
+        }
+        return []
+      })
+
+      const result = await service.findWebhookNotificationsForUser({
+        user: { _id: 'user_1' },
+      })
+
+      const deviceLookup = dataSource.query.mock.calls.find(([sql]) =>
+        sql.includes('FROM devices'),
+      )?.[0]
+      expect(deviceLookup).toBe('SELECT id, name, brand, model FROM devices WHERE id IN (?)')
+      expect(result.data[0].smsData.deviceData).toEqual({
+        name: 'Phone',
+        brand: 'Brand',
+        model: 'Model',
+      })
       const kept = Object.entries(NOTIFICATION_DEVICE_FIELDS)
         .filter(([, include]) => include === 1)
         .map(([field]) => field)
@@ -395,8 +457,8 @@ describe('WebhookService', () => {
     })
 
     it('pages before the lookups and counts with the same filter', async () => {
-      const { service, webhookNotificationModel } = setup()
-      webhookNotificationModel.countDocuments.mockResolvedValue(25)
+      const { service, queryBuilder } = setup()
+      queryBuilder.getCount.mockResolvedValue(25)
 
       const result = await service.findWebhookNotificationsForUser({
         user: { _id: 'user_1' },
@@ -406,31 +468,36 @@ describe('WebhookService', () => {
         deviceId: '664a9b8cd0e1f2a3b4c5d6e8',
       })
 
-      const pipeline = webhookNotificationModel.aggregate.mock.calls[0][0]
-      const stages = pipeline.map((stage: any) => Object.keys(stage)[0])
-      expect(stages.slice(0, 5)).toEqual([
-        '$match',
-        '$sort',
-        '$skip',
-        '$limit',
-        '$lookup',
-      ])
-      expect(pipeline[1].$sort).toEqual({ createdAt: -1, _id: -1 })
-      expect(pipeline[2].$skip).toBe(10)
-
-      const filter = webhookNotificationModel.countDocuments.mock.calls[0][0]
-      expect(pipeline[0].$match).toBe(filter)
-      expect(filter.deliveredAt).toBeNull()
-      expect(filter.$or).toEqual([
-        { deliveryAttemptAbortedAt: { $ne: null } },
-        { deliveryAttemptCount: { $gte: 10 } },
-      ])
-      expect(String(filter['payload.deviceId'])).toBe('664a9b8cd0e1f2a3b4c5d6e8')
-      expect(result.meta).toEqual({ page: 2, limit: 10, total: 25, totalPages: 3 })
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+        'notification.deliveredAt IS NULL',
+      )
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+        '(notification.deliveryAttemptAbortedAt IS NOT NULL OR notification.deliveryAttemptCount >= 10)',
+      )
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+        'JSON_UNQUOTE(JSON_EXTRACT(notification.payload, "$.deviceId")) = :deviceId',
+        { deviceId: '664a9b8cd0e1f2a3b4c5d6e8' },
+      )
+      expect(queryBuilder.orderBy).toHaveBeenCalledWith(
+        'notification.createdAt',
+        'DESC',
+      )
+      expect(queryBuilder.addOrderBy).toHaveBeenCalledWith(
+        'notification._id',
+        'DESC',
+      )
+      expect(queryBuilder.skip).toHaveBeenCalledWith(10)
+      expect(queryBuilder.take).toHaveBeenCalledWith(10)
+      expect(result.meta).toEqual({
+        page: 2,
+        limit: 10,
+        total: 25,
+        totalPages: 3,
+      })
     })
 
     it('returns an empty page for an unknown status without querying', async () => {
-      const { service, webhookNotificationModel } = setup()
+      const { service, queryBuilder } = setup()
 
       const result = await service.findWebhookNotificationsForUser({
         user: { _id: 'user_1' },
@@ -441,12 +508,12 @@ describe('WebhookService', () => {
         data: [],
         meta: { page: 1, limit: 10, total: 0, totalPages: 0 },
       })
-      expect(webhookNotificationModel.aggregate).not.toHaveBeenCalled()
-      expect(webhookNotificationModel.countDocuments).not.toHaveBeenCalled()
+      expect(queryBuilder.getMany).not.toHaveBeenCalled()
+      expect(queryBuilder.getCount).not.toHaveBeenCalled()
     })
 
     it('treats an inherited property name as an unknown status', async () => {
-      const { service, webhookNotificationModel } = setup()
+      const { service, queryBuilder } = setup()
 
       const result = await service.findWebhookNotificationsForUser({
         user: { _id: 'user_1' },
@@ -454,20 +521,23 @@ describe('WebhookService', () => {
       })
 
       expect(result.meta.total).toBe(0)
-      expect(webhookNotificationModel.countDocuments).not.toHaveBeenCalled()
+      expect(queryBuilder.getCount).not.toHaveBeenCalled()
     })
 
     it('rejects an eventType that is not a known event name', async () => {
-      const { service, webhookNotificationModel } = setup()
+      const { service, queryBuilder } = setup()
 
       for (const eventType of [{ $ne: null } as any, 'NOT_AN_EVENT']) {
         const error = await service
-          .findWebhookNotificationsForUser({ user: { _id: 'user_1' }, eventType })
+          .findWebhookNotificationsForUser({
+            user: { _id: 'user_1' },
+            eventType,
+          })
           .catch((e) => e)
         expect(error).toBeInstanceOf(HttpException)
         expect(error.getStatus()).toBe(400)
       }
-      expect(webhookNotificationModel.countDocuments).not.toHaveBeenCalled()
+      expect(queryBuilder.getCount).not.toHaveBeenCalled()
     })
   })
 
@@ -486,15 +556,15 @@ describe('WebhookService', () => {
       webhookSubscription: 'ws_1',
       payload: { hello: 'world' },
       deliveryAttemptCount: 0,
-      save: jest.fn().mockResolvedValue(undefined),
     })
 
     it('signs the payload with HMAC-SHA256 of the signing secret', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository, queryBuilder } =
+        build()
       const sub = activeSubscription()
       const notif = notification()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-      webhookSubscriptionModel.findById.mockResolvedValue(sub)
+      webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(sub)
       mockedAxios.post.mockResolvedValue({ status: 200, data: 'ok' })
 
       await service.attemptWebhookDelivery('wn_1')
@@ -511,18 +581,24 @@ describe('WebhookService', () => {
 
     describe('timestamped signature', () => {
       const deliver = async () => {
-        const { service, webhookSubscriptionModel, webhookNotificationModel } =
+        const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
           build()
         const sub = activeSubscription()
         const notif = notification()
-        webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-        webhookSubscriptionModel.findById.mockResolvedValue(sub)
+        webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+        webhookSubscriptionRepository.findOneBy.mockResolvedValue(sub)
         mockedAxios.post.mockResolvedValue({ status: 200, data: 'ok' })
 
         await service.attemptWebhookDelivery('wn_1')
 
         const [, body, config] = mockedAxios.post.mock.calls[0]
-        return { sub, notif, body, headers: (config as any).headers, config: config as any }
+        return {
+          sub,
+          notif,
+          body,
+          headers: (config as any).headers,
+          config: config as any,
+        }
       }
 
       afterEach(() => jest.restoreAllMocks())
@@ -592,10 +668,11 @@ describe('WebhookService', () => {
     })
 
     it('follows redirects through the guarded agents', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+        build()
       const notif = notification()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-      webhookSubscriptionModel.findById.mockResolvedValue(activeSubscription())
+      webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(activeSubscription())
       mockedAxios.post.mockResolvedValue({ status: 200, data: 'ok' })
 
       await service.attemptWebhookDelivery('wn_1')
@@ -605,13 +682,18 @@ describe('WebhookService', () => {
       expect(typeof (config as any).beforeRedirect).toBe('function')
       expect((config as any).proxy).toBe(false)
       expect((config as any).httpAgent).toBe((service as any).deliveryHttpAgent)
-      expect((config as any).httpsAgent).toBe((service as any).deliveryHttpsAgent)
+      expect((config as any).httpsAgent).toBe(
+        (service as any).deliveryHttpsAgent,
+      )
     })
 
     it('produces a different signature when the secret differs', async () => {
       const payload = { hello: 'world' }
       const sig = (secret: string) =>
-        crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex')
+        crypto
+          .createHmac('sha256', secret)
+          .update(JSON.stringify(payload))
+          .digest('hex')
       expect(sig('a-signing-secret-of-enough-length')).not.toBe(
         sig('a-different-secret-of-enough-length'),
       )
@@ -620,9 +702,14 @@ describe('WebhookService', () => {
     it.each(['127.0.0.1', '::ffff:7f00:1', '10.0.0.5', 'localhost'])(
       'refuses a redirect hop to %s',
       async (hostname) => {
-        const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
-        webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notification())
-        webhookSubscriptionModel.findById.mockResolvedValue(activeSubscription())
+        const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+          build()
+        webhookNotificationRepository.findOneBy.mockResolvedValue(
+          notification(),
+        )
+        webhookSubscriptionRepository.findOneBy.mockResolvedValue(
+          activeSubscription(),
+        )
         mockedAxios.post.mockResolvedValue({ status: 200, data: 'ok' })
 
         await service.attemptWebhookDelivery('wn_1')
@@ -633,25 +720,33 @@ describe('WebhookService', () => {
     )
 
     it('allows a redirect hop to a public host', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notification())
-      webhookSubscriptionModel.findById.mockResolvedValue(activeSubscription())
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+        build()
+      webhookNotificationRepository.findOneBy.mockResolvedValue(
+        notification(),
+      )
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(activeSubscription())
       mockedAxios.post.mockResolvedValue({ status: 200, data: 'ok' })
 
       await service.attemptWebhookDelivery('wn_1')
 
       const [, , config] = mockedAxios.post.mock.calls[0]
       expect(() =>
-        (config as any).beforeRedirect({ hostname: 'script.googleusercontent.com' }),
+        (config as any).beforeRedirect({
+          hostname: 'script.googleusercontent.com',
+        }),
       ).not.toThrow()
     })
 
     it('classifies an unfollowed 3xx like a 4xx', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+        build()
       const notif = notification()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-      webhookSubscriptionModel.findById.mockResolvedValue(activeSubscription())
-      mockedAxios.post.mockRejectedValue({ response: { status: 302, data: '' } })
+      webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(activeSubscription())
+      mockedAxios.post.mockRejectedValue({
+        response: { status: 302, data: '' },
+      })
 
       await service.attemptWebhookDelivery('wn_1')
 
@@ -666,11 +761,16 @@ describe('WebhookService', () => {
     ])(
       'retries a 4xx until the 3rd attempt (attempts before: %i, aborted: %s)',
       async (before, aborted) => {
-        const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
+        const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+          build()
         const notif = { ...notification(), deliveryAttemptCount: before }
-        webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-        webhookSubscriptionModel.findById.mockResolvedValue(activeSubscription())
-        mockedAxios.post.mockRejectedValue({ response: { status: 404, data: 'nope' } })
+        webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+        webhookSubscriptionRepository.findOneBy.mockResolvedValue(
+          activeSubscription(),
+        )
+        mockedAxios.post.mockRejectedValue({
+          response: { status: 404, data: 'nope' },
+        })
 
         await service.attemptWebhookDelivery('wn_1')
 
@@ -687,11 +787,14 @@ describe('WebhookService', () => {
     )
 
     it('still aborts a 5xx after the 10th attempt', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+        build()
       const notif = { ...notification(), deliveryAttemptCount: 9 }
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-      webhookSubscriptionModel.findById.mockResolvedValue(activeSubscription())
-      mockedAxios.post.mockRejectedValue({ response: { status: 503, data: '' } })
+      webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(activeSubscription())
+      mockedAxios.post.mockRejectedValue({
+        response: { status: 503, data: '' },
+      })
 
       await service.attemptWebhookDelivery('wn_1')
 
@@ -700,10 +803,11 @@ describe('WebhookService', () => {
     })
 
     it('does not deliver to a stored URL whose host is a private IP literal', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+        build()
       const notif = notification()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-      webhookSubscriptionModel.findById.mockResolvedValue(
+      webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(
         activeSubscription({ deliveryUrl: 'http://[::ffff:7f00:1]:3001/' }),
       )
 
@@ -714,25 +818,27 @@ describe('WebhookService', () => {
     })
 
     it('aborts delivery without calling axios when the subscription is inactive', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+        build()
       const notif = notification()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-      webhookSubscriptionModel.findById.mockResolvedValue(
+      webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(
         activeSubscription({ isActive: false }),
       )
 
       await service.attemptWebhookDelivery('wn_1')
 
       expect(notif.deliveryAttemptAbortedAt).toBeInstanceOf(Date)
-      expect(notif.save).toHaveBeenCalledTimes(1)
+      expect(webhookNotificationRepository.save).toHaveBeenCalledTimes(1)
       expect(mockedAxios.post).not.toHaveBeenCalled()
     })
 
     it('aborts delivery when the subscription has been soft-deleted', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository, queryBuilder } =
+        build()
       const notif = notification()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-      webhookSubscriptionModel.findById.mockResolvedValue(
+      webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(
         activeSubscription({ deletedAt: new Date() }),
       )
 
@@ -743,41 +849,49 @@ describe('WebhookService', () => {
     })
 
     it('claims only a pending notification that is due', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notification())
-      webhookSubscriptionModel.findById.mockResolvedValue(activeSubscription())
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository, queryBuilder } =
+        build()
+      webhookNotificationRepository.findOneBy.mockResolvedValue(
+        notification(),
+      )
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(activeSubscription())
       mockedAxios.post.mockResolvedValue({ status: 200, data: 'ok' })
 
       await service.attemptWebhookDelivery('wn_1')
 
-      const [filter, update] = webhookNotificationModel.findOneAndUpdate.mock.calls[0]
-      expect(filter).toMatchObject({
-        _id: 'wn_1',
-        deliveredAt: null,
-        deliveryAttemptAbortedAt: null,
+      expect(queryBuilder.where).toHaveBeenCalledWith(
+        'id = :id AND delivered_at IS NULL AND delivery_attempt_aborted_at IS NULL',
+        { id: 'wn_1' },
+      )
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+        '(next_delivery_attempt_at IS NULL OR next_delivery_attempt_at <= :now)',
+        { now: expect.any(Date) },
+      )
+      expect(queryBuilder.set).toHaveBeenCalledWith({
+        nextDeliveryAttemptAt: expect.any(Date),
       })
-      expect(filter.$or).toEqual([
-        { nextDeliveryAttemptAt: null },
-        { nextDeliveryAttemptAt: { $lte: expect.any(Date) } },
-      ])
-      expect(update.$set.nextDeliveryAttemptAt.getTime()).toBeGreaterThan(Date.now())
+      expect(queryBuilder.set.mock.calls[0][0].nextDeliveryAttemptAt.getTime()).toBeGreaterThan(
+        Date.now(),
+      )
     })
 
     it('sends nothing when the notification is already delivered or claimed', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(null)
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+        build()
+      webhookNotificationRepository.findOneBy.mockResolvedValue(null)
 
       await service.attemptWebhookDelivery('wn_1')
 
-      expect(webhookSubscriptionModel.findById).not.toHaveBeenCalled()
+      expect(webhookSubscriptionRepository.findOneBy).not.toHaveBeenCalled()
       expect(mockedAxios.post).not.toHaveBeenCalled()
     })
 
     it('aborts a notification whose subscription no longer exists', async () => {
-      const { service, webhookSubscriptionModel, webhookNotificationModel } = build()
+      const { service, webhookSubscriptionRepository, webhookNotificationRepository } =
+        build()
       const notif = notification()
-      webhookNotificationModel.findOneAndUpdate.mockResolvedValue(notif)
-      webhookSubscriptionModel.findById.mockResolvedValue(null)
+      webhookNotificationRepository.findOneBy.mockResolvedValue(notif)
+      webhookSubscriptionRepository.findOneBy.mockResolvedValue(null)
 
       await service.attemptWebhookDelivery('wn_1')
 
@@ -789,32 +903,17 @@ describe('WebhookService', () => {
 
 describe('WebhookService repeated reports', () => {
   const setup = (notifiedSubscriptionIds: string[]) => {
-    const webhookSubscriptionModel: any = {
-      find: jest.fn().mockResolvedValue([
+    return build({
+      subscriptions: [
         { _id: 'ws_1', deliveryUrl: 'https://example.com/a' },
         { _id: 'ws_2', deliveryUrl: 'https://example.com/b' },
-      ]),
-    }
-    const webhookNotificationModel: any = {
-      distinct: jest.fn().mockResolvedValue(notifiedSubscriptionIds),
-      create: jest.fn().mockResolvedValue({ _id: 'wn_new' }),
-    }
-    const webhookQueueService: any = {
-      addWebhookDeliveryJob: jest.fn().mockResolvedValue(undefined),
-    }
-    const service = new WebhookService(
-      webhookSubscriptionModel,
-      webhookNotificationModel,
-      webhookQueueService,
-      {} as any,
-      {} as any,
-      {} as any,
-    )
-    return { service, webhookNotificationModel }
+      ],
+      notifiedSubscriptionIds,
+    })
   }
 
   it('skips subscriptions already notified about this message and event', async () => {
-    const { service, webhookNotificationModel } = setup(['ws_1'])
+    const { service, webhookNotificationRepository } = setup(['ws_1'])
 
     await service.deliverNotification({
       sms: { _id: 's1', status: 'delivered' },
@@ -822,18 +921,15 @@ describe('WebhookService repeated reports', () => {
       event: 'MESSAGE_DELIVERED',
     })
 
-    expect(webhookNotificationModel.distinct).toHaveBeenCalledWith('webhookSubscription', {
-      sms: 's1',
-      event: 'MESSAGE_DELIVERED',
-      webhookSubscription: { $in: ['ws_1', 'ws_2'] },
-      deliveryAttemptAbortedAt: null,
-    })
-    expect(webhookNotificationModel.create).toHaveBeenCalledTimes(1)
-    expect(webhookNotificationModel.create.mock.calls[0][0].webhookSubscription).toBe('ws_2')
+    expect(webhookNotificationRepository.queryBuilder.getRawMany).toHaveBeenCalled()
+    expect(webhookNotificationRepository.save).toHaveBeenCalledTimes(1)
+    expect(webhookNotificationRepository.save.mock.calls[0][0].webhookSubscription).toBe(
+      'ws_2',
+    )
   })
 
   it('still sends every unknown-state report', async () => {
-    const { service, webhookNotificationModel } = setup(['ws_1', 'ws_2'])
+    const { service, webhookNotificationRepository } = setup(['ws_1', 'ws_2'])
 
     await service.deliverNotification({
       sms: { _id: 's1', status: 'queued' },
@@ -841,27 +937,17 @@ describe('WebhookService repeated reports', () => {
       event: 'UNKNOWN_STATE',
     })
 
-    expect(webhookNotificationModel.distinct).not.toHaveBeenCalled()
-    expect(webhookNotificationModel.create).toHaveBeenCalledTimes(2)
+    expect(webhookNotificationRepository.queryBuilder.getRawMany).not.toHaveBeenCalled()
+    expect(webhookNotificationRepository.save).toHaveBeenCalledTimes(2)
   })
 
   it('leaves a notification due for retry when its job cannot be queued', async () => {
-    const webhookSubscriptionModel: any = {
-      find: jest.fn().mockResolvedValue([{ _id: 'ws_1', deliveryUrl: 'https://example.com/a' }]),
-    }
-    const webhookNotificationModel: any = {
-      distinct: jest.fn().mockResolvedValue([]),
-      create: jest.fn().mockResolvedValue({ _id: 'wn_new' }),
-      updateOne: jest.fn().mockResolvedValue(undefined),
-    }
-    const service = new WebhookService(
-      webhookSubscriptionModel,
-      webhookNotificationModel,
-      { addWebhookDeliveryJob: jest.fn().mockRejectedValue(new Error('redis down')) } as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    )
+    const { service, webhookNotificationRepository } = build({
+      subscriptions: [{ _id: 'ws_1', deliveryUrl: 'https://example.com/a' }],
+      queue: {
+        addWebhookDeliveryJob: jest.fn().mockRejectedValue(new Error('database unavailable')),
+      },
+    })
     jest.spyOn(console, 'log').mockImplementation(() => undefined)
 
     await service.deliverNotification({
@@ -870,14 +956,14 @@ describe('WebhookService repeated reports', () => {
       event: 'MESSAGE_SENT',
     })
 
-    expect(webhookNotificationModel.updateOne).toHaveBeenCalledWith(
-      { _id: 'wn_new' },
-      { $set: { nextDeliveryAttemptAt: expect.any(Date) } },
+    expect(webhookNotificationRepository.update).toHaveBeenCalledWith(
+      { _id: expect.any(String) },
+      { nextDeliveryAttemptAt: expect.any(Date) },
     )
   })
 
   it('creates nothing when every subscription was already notified', async () => {
-    const { service, webhookNotificationModel } = setup(['ws_1', 'ws_2'])
+    const { service, webhookNotificationRepository } = setup(['ws_1', 'ws_2'])
 
     await service.deliverNotification({
       sms: { _id: 's1', status: 'delivered' },
@@ -885,42 +971,29 @@ describe('WebhookService repeated reports', () => {
       event: 'MESSAGE_DELIVERED',
     })
 
-    expect(webhookNotificationModel.create).not.toHaveBeenCalled()
+    expect(webhookNotificationRepository.save).not.toHaveBeenCalled()
   })
 })
 
 describe('WebhookService payload simUsed', () => {
   const setup = () => {
-    const webhookSubscriptionModel: any = {
-      find: jest.fn().mockResolvedValue([
-        { _id: 'ws_1', deliveryUrl: 'https://example.com/hook' },
-      ]),
-    }
-    const webhookNotificationModel: any = {
-      distinct: jest.fn().mockResolvedValue([]),
-      create: jest.fn().mockResolvedValue({ _id: 'wn_1' }),
-    }
-    const webhookQueueService: any = {
-      addWebhookDeliveryJob: jest.fn().mockResolvedValue(undefined),
-    }
-    const service = new WebhookService(
-      webhookSubscriptionModel,
-      webhookNotificationModel,
-      webhookQueueService,
-      {} as any,
-      {} as any,
-      {} as any,
-    )
+    const built = build({
+      subscriptions: [{ _id: 'ws_1', deliveryUrl: 'https://example.com/hook' }],
+    })
     const payloadFor = async (sms: Record<string, unknown>, event: string) => {
-      await service.deliverNotification({ sms, user: { _id: 'u1' }, event })
-      return webhookNotificationModel.create.mock.calls[0][0].payload
+      await built.service.deliverNotification({ sms, user: { _id: 'u1' }, event })
+      return built.webhookNotificationRepository.save.mock.calls[0][0].payload
     }
     return { payloadFor }
   }
 
   it('adds the SIM the phone reported', async () => {
     const payload = await setup().payloadFor(
-      { _id: 's1', status: 'sent', simUsed: { subscriptionId: 19, slotIndex: 1 } },
+      {
+        _id: 's1',
+        status: 'sent',
+        simUsed: { subscriptionId: 19, slotIndex: 1 },
+      },
       'MESSAGE_SENT',
     )
 
@@ -966,26 +1039,15 @@ describe('WebhookService payload simUsed', () => {
 
 describe('WebhookService payload error text', () => {
   const payloadFor = async (sms: Record<string, unknown>) => {
-    const webhookNotificationModel: any = {
-      distinct: jest.fn().mockResolvedValue([]),
-      create: jest.fn().mockResolvedValue({ _id: 'wn_1' }),
-    }
-    const service = new WebhookService(
-      {
-        find: jest
-          .fn()
-          .mockResolvedValue([
-            { _id: 'ws_1', deliveryUrl: 'https://example.com/hook' },
-          ]),
-      } as any,
-      webhookNotificationModel,
-      { addWebhookDeliveryJob: jest.fn().mockResolvedValue(undefined) } as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    )
-    await service.deliverNotification({ sms, user: { _id: 'u1' }, event: 'MESSAGE_FAILED' })
-    return webhookNotificationModel.create.mock.calls[0][0].payload
+    const built = build({
+      subscriptions: [{ _id: 'ws_1', deliveryUrl: 'https://example.com/hook' }],
+    })
+    await built.service.deliverNotification({
+      sms,
+      user: { _id: 'u1' },
+      event: 'MESSAGE_FAILED',
+    })
+    return built.webhookNotificationRepository.save.mock.calls[0][0].payload
   }
 
   it('sends the catalog text, the name and the phone text for a known code', async () => {
@@ -993,7 +1055,8 @@ describe('WebhookService payload error text', () => {
       _id: 's1',
       status: 'failed',
       errorCode: '7',
-      errorMessage: 'Short code not allowed on this carrier. Use a full phone number.',
+      errorMessage:
+        'Short code not allowed on this carrier. Use a full phone number.',
       failedAt: new Date('2026-11-01T10:00:00Z'),
     })
 

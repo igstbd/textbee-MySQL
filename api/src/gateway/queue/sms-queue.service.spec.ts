@@ -1,8 +1,8 @@
-import { Test, TestingModule } from '@nestjs/testing'
-import { getQueueToken } from '@nestjs/bull'
+import { TestingModule, Test } from '@nestjs/testing'
 import { ConfigService } from '@nestjs/config'
 import { Logger } from '@nestjs/common'
 import { Message } from 'firebase-admin/messaging'
+import { BackgroundQueueService } from '../../database/background-queue.service'
 import { EnqueueFailedError, SmsQueueService } from './sms-queue.service'
 
 function buildMessages(count: number): Message[] {
@@ -15,11 +15,14 @@ function buildMessages(count: number): Message[] {
 describe('SmsQueueService', () => {
   let service: SmsQueueService
   let jobSeq = 0
-  const removedJobIds: number[] = []
-  const queueAdd = jest.fn().mockImplementation(async () => {
-    const id = ++jobSeq
-    return { id, remove: jest.fn(async () => { removedJobIds.push(id) }) }
-  })
+  const queueEnqueue = jest
+    .fn()
+    .mockImplementation(async (_queue, _name, payload, options) => ({
+      id: `job-${++jobSeq}`,
+      payload,
+      jobId: options.jobId,
+    }))
+  const cancelWaitingJobs = jest.fn()
   const config: Record<string, unknown> = {}
 
   const mockConfigService = {
@@ -31,13 +34,26 @@ describe('SmsQueueService', () => {
   async function build(overrides: Record<string, unknown> = {}) {
     for (const key of Object.keys(config)) delete config[key]
     Object.assign(config, { USE_SMS_QUEUE: true }, overrides)
-    queueAdd.mockClear()
-    removedJobIds.length = 0
+    queueEnqueue.mockReset()
+    queueEnqueue.mockImplementation(
+      async (_queue, _name, payload, options) => ({
+        id: `job-${++jobSeq}`,
+        payload,
+        jobId: options.jobId,
+      }),
+    )
+    cancelWaitingJobs.mockReset()
+    cancelWaitingJobs.mockImplementation(async (jobs: Array<{ id: string }>) =>
+      jobs.map(({ id }) => id),
+    )
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         SmsQueueService,
-        { provide: getQueueToken('sms'), useValue: { add: queueAdd } },
+        {
+          provide: BackgroundQueueService,
+          useValue: { enqueue: queueEnqueue, cancelWaitingJobs },
+        },
         { provide: ConfigService, useValue: mockConfigService },
       ],
     }).compile()
@@ -51,16 +67,19 @@ describe('SmsQueueService', () => {
     expect(service.isQueueEnabled()).toBe(true)
     await build({ USE_SMS_QUEUE: false })
     expect(service.isQueueEnabled()).toBe(false)
+    await build({ USE_SMS_QUEUE: 'false' })
+    expect(service.isQueueEnabled()).toBe(false)
   })
 
-  it('enqueues a small batch as one immediate job, unchanged from before', async () => {
+  it('enqueues a small batch as one immediate job', async () => {
     const messages = buildMessages(10)
 
     const jobs = await service.addSendSmsJob('device-1', messages, 'batch-1')
 
     expect(jobs).toHaveLength(1)
-    expect(queueAdd).toHaveBeenCalledTimes(1)
-    const [name, data, opts] = queueAdd.mock.calls[0]
+    expect(queueEnqueue).toHaveBeenCalledTimes(1)
+    const [queue, name, data, opts] = queueEnqueue.mock.calls[0]
+    expect(queue).toBe('sms')
     expect(name).toBe('send-sms')
     expect(data).toEqual({
       deviceId: 'device-1',
@@ -68,17 +87,17 @@ describe('SmsQueueService', () => {
       smsBatchId: 'batch-1',
     })
     expect(opts).toMatchObject({
+      jobId: 'batch-1:wave:0',
       attempts: 1,
-      delay: 0,
+      delayMs: 0,
       priority: 1,
-      timeout: 300_000,
     })
     expect(service.planSendSmsJob(10).waves).toEqual([
       { start: 0, end: 10, delayMs: 0 },
     ])
   })
 
-  it('paces a large batch into waves spaced by the device send delay', async () => {
+  it('paces a large batch into waves and gives each a deterministic ID', async () => {
     const messages = buildMessages(120)
 
     const jobs = await service.addSendSmsJob(
@@ -90,14 +109,19 @@ describe('SmsQueueService', () => {
     )
 
     expect(jobs).toHaveLength(3)
-    expect(queueAdd).toHaveBeenCalledTimes(3)
-    expect(queueAdd.mock.calls.map(([, , opts]) => opts.delay)).toEqual([
+    expect(queueEnqueue).toHaveBeenCalledTimes(3)
+    expect(queueEnqueue.mock.calls.map((call) => call[3].delayMs)).toEqual([
       0, 250_000, 500_000,
     ])
-    expect(queueAdd.mock.calls.map(([, data]) => data.fcmMessages.length)).toEqual(
-      [50, 50, 20],
-    )
-    expect(queueAdd.mock.calls[2][1].fcmMessages[0]).toBe(messages[100])
+    expect(queueEnqueue.mock.calls.map((call) => call[3].jobId)).toEqual([
+      'batch-1:wave:0',
+      'batch-1:wave:1',
+      'batch-1:wave:2',
+    ])
+    expect(
+      queueEnqueue.mock.calls.map((call) => call[2].fcmMessages.length),
+    ).toEqual([50, 50, 20])
+    expect(queueEnqueue.mock.calls[2][2].fcmMessages[0]).toBe(messages[100])
     const plan = service.planSendSmsJob(120, undefined, 5)
     expect(plan.waves).toHaveLength(3)
     expect(plan.projectedCompletionMs).toBe(500_000 + 20 * 5000)
@@ -106,56 +130,70 @@ describe('SmsQueueService', () => {
   it('uses a precomputed plan when one is passed', async () => {
     const plan = service.planSendSmsJob(100, undefined, 5)
 
-    await service.addSendSmsJob('device-1', buildMessages(100), 'batch-1', undefined, 5, plan)
+    await service.addSendSmsJob(
+      'device-1',
+      buildMessages(100),
+      'batch-1',
+      undefined,
+      5,
+      plan,
+    )
 
-    expect(queueAdd.mock.calls.map(([, , opts]) => opts.delay)).toEqual(
+    expect(queueEnqueue.mock.calls.map((call) => call[3].delayMs)).toEqual(
       plan.waves.map((w) => w.delayMs),
     )
   })
 
-  it('removes the waves already added when a later wave fails to enqueue', async () => {
-    queueAdd
-      .mockImplementationOnce(async () => ({ id: 'a', remove: jest.fn(async () => { removedJobIds.push(1) }) }))
-      .mockImplementationOnce(async () => ({ id: 'b', remove: jest.fn(async () => { removedJobIds.push(2) }) }))
-      .mockRejectedValueOnce(new Error('redis down'))
+  it('removes waiting waves already added when a later wave fails', async () => {
+    queueEnqueue
+      .mockResolvedValueOnce({ id: 'a' })
+      .mockResolvedValueOnce({ id: 'b' })
+      .mockRejectedValueOnce(new Error('database unavailable'))
 
     const error = await service
       .addSendSmsJob('device-1', buildMessages(150), 'batch-1', undefined, 5)
       .catch((e) => e)
 
     expect(error).toBeInstanceOf(EnqueueFailedError)
-    expect(error.message).toBe('redis down')
+    expect(error.message).toBe('database unavailable')
     expect(error.keptJobs).toEqual([])
-    expect(queueAdd).toHaveBeenCalledTimes(3)
-    expect(removedJobIds).toEqual([1, 2])
+    expect(queueEnqueue).toHaveBeenCalledTimes(3)
+    expect(cancelWaitingJobs).toHaveBeenCalledWith([{ id: 'a' }, { id: 'b' }])
   })
 
-  it('reports a wave a worker already picked up as kept', async () => {
-    const running = { id: 'a', remove: jest.fn().mockRejectedValue(new Error('locked')) }
-    queueAdd
-      .mockImplementationOnce(async () => running)
-      .mockRejectedValueOnce(new Error('redis down'))
+  it('reports a wave already claimed by a worker as kept', async () => {
+    queueEnqueue
+      .mockResolvedValueOnce({ id: 'a' })
+      .mockRejectedValueOnce(new Error('database unavailable'))
+    cancelWaitingJobs.mockResolvedValueOnce([])
 
     const error = await service
       .addSendSmsJob('device-1', buildMessages(100), 'batch-1', undefined, 5)
       .catch((e) => e)
 
-    expect(error.keptJobs).toEqual([running])
+    expect(error.keptJobs).toEqual([{ id: 'a' }])
   })
 
-  it('removeJobs tolerates jobs that can no longer be removed', async () => {
-    const ok = { remove: jest.fn().mockResolvedValue(undefined) }
-    const gone = { remove: jest.fn().mockRejectedValue(new Error('already active')) }
+  it('cancels only jobs still waiting', async () => {
+    const waiting = { id: 'waiting' }
+    const active = { id: 'active' }
+    cancelWaitingJobs.mockResolvedValueOnce(['waiting'])
 
-    await expect(service.removeJobs([ok, gone] as any)).resolves.toEqual([ok])
-    expect(ok.remove).toHaveBeenCalled()
-    expect(gone.remove).toHaveBeenCalled()
+    await expect(
+      service.removeJobs([waiting, active] as never),
+    ).resolves.toEqual([waiting])
   })
 
   it('adds the scheduled delay as a base under the wave spacing', async () => {
-    await service.addSendSmsJob('device-1', buildMessages(100), 'batch-1', 90_000, 5)
+    await service.addSendSmsJob(
+      'device-1',
+      buildMessages(100),
+      'batch-1',
+      90_000,
+      5,
+    )
 
-    expect(queueAdd.mock.calls.map(([, , opts]) => opts.delay)).toEqual([
+    expect(queueEnqueue.mock.calls.map((call) => call[3].delayMs)).toEqual([
       90_000, 340_000,
     ])
   })
@@ -163,23 +201,41 @@ describe('SmsQueueService', () => {
   it('falls back to SMS_QUEUE_IMMEDIATE_DELAY_MS as the base when not scheduled', async () => {
     await build({ SMS_QUEUE_IMMEDIATE_DELAY_MS: 1500 })
 
-    await service.addSendSmsJob('device-1', buildMessages(60), 'batch-1', undefined, 5)
+    await service.addSendSmsJob(
+      'device-1',
+      buildMessages(60),
+      'batch-1',
+      undefined,
+      5,
+    )
 
-    expect(queueAdd.mock.calls.map(([, , opts]) => opts.delay)).toEqual([
+    expect(queueEnqueue.mock.calls.map((call) => call[3].delayMs)).toEqual([
       1500, 251_500,
     ])
   })
 
   it('caps the wave size at MAX_SMS_BATCH_SIZE and honours BULK_DISPATCH_WINDOW', async () => {
     await build({ MAX_SMS_BATCH_SIZE: 20, BULK_DISPATCH_WINDOW: 50 })
-    await service.addSendSmsJob('device-1', buildMessages(40), 'batch-1', undefined, 5)
-    expect(queueAdd.mock.calls.map(([, data]) => data.fcmMessages.length)).toEqual(
-      [20, 20],
+    await service.addSendSmsJob(
+      'device-1',
+      buildMessages(40),
+      'batch-1',
+      undefined,
+      5,
     )
+    expect(
+      queueEnqueue.mock.calls.map((call) => call[2].fcmMessages.length),
+    ).toEqual([20, 20])
 
     await build({ BULK_DISPATCH_WINDOW: 10 })
-    await service.addSendSmsJob('device-1', buildMessages(25), 'batch-1', undefined, 5)
-    expect(queueAdd.mock.calls.map(([, , opts]) => opts.delay)).toEqual([
+    await service.addSendSmsJob(
+      'device-1',
+      buildMessages(25),
+      'batch-1',
+      undefined,
+      5,
+    )
+    expect(queueEnqueue.mock.calls.map((call) => call[3].delayMs)).toEqual([
       0, 50_000, 100_000,
     ])
   })
@@ -187,16 +243,24 @@ describe('SmsQueueService', () => {
   it('setting the window above the batch size disables pacing', async () => {
     await build({ MAX_SMS_BATCH_SIZE: 5000, BULK_DISPATCH_WINDOW: 5000 })
 
-    await service.addSendSmsJob('device-1', buildMessages(2000), 'batch-1', undefined, 5)
+    await service.addSendSmsJob(
+      'device-1',
+      buildMessages(2000),
+      'batch-1',
+      undefined,
+      5,
+    )
 
-    expect(queueAdd).toHaveBeenCalledTimes(1)
-    expect(queueAdd.mock.calls[0][2].delay).toBe(0)
+    expect(queueEnqueue).toHaveBeenCalledTimes(1)
+    expect(queueEnqueue.mock.calls[0][3].delayMs).toBe(0)
   })
 
   it('starts every wave after the pacing delay of an immediate batch', async () => {
     const plan = service.planSendSmsJob(120, undefined, 5, 400_000)
 
-    expect(plan.waves.map((w) => w.delayMs)).toEqual([400_000, 650_000, 900_000])
+    expect(plan.waves.map((w) => w.delayMs)).toEqual([
+      400_000, 650_000, 900_000,
+    ])
     expect(plan.projectedCompletionMs).toBe(900_000 + 20 * 5000)
   })
 
@@ -209,26 +273,46 @@ describe('SmsQueueService', () => {
   it('marks jobs with the time reserved per message on the device', async () => {
     const plan = service.planSendSmsJob(60, undefined, 7)
 
-    await service.addSendSmsJob('device-1', buildMessages(60), 'batch-1', undefined, 7, plan, 7_000)
+    await service.addSendSmsJob(
+      'device-1',
+      buildMessages(60),
+      'batch-1',
+      undefined,
+      7,
+      plan,
+      7_000,
+    )
 
-    for (const [, data] of queueAdd.mock.calls) {
-      expect(data).toMatchObject({ inDeviceBacklog: true, backlogDelayMs: 7_000 })
+    for (const call of queueEnqueue.mock.calls) {
+      expect(call[2]).toMatchObject({
+        inDeviceBacklog: true,
+        backlogDelayMs: 7_000,
+      })
     }
   })
 
   it('leaves jobs unmarked when no time was reserved', async () => {
     await service.addSendSmsJob('device-1', buildMessages(2), 'batch-1')
 
-    expect(queueAdd.mock.calls[0][1]).not.toHaveProperty('inDeviceBacklog')
-    expect(queueAdd.mock.calls[0][1]).not.toHaveProperty('backlogDelayMs')
+    expect(queueEnqueue.mock.calls[0][2]).not.toHaveProperty('inDeviceBacklog')
+    expect(queueEnqueue.mock.calls[0][2]).not.toHaveProperty('backlogDelayMs')
   })
 
   it('does not count the pacing delay toward the spread warning', async () => {
     await build({ BULK_DISPATCH_MAX_SPREAD_HOURS: 1 })
-    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined)
     const plan = service.planSendSmsJob(100, undefined, 5, 2 * 3600 * 1000)
 
-    await service.addSendSmsJob('device-1', buildMessages(100), 'batch-1', undefined, 5, plan)
+    await service.addSendSmsJob(
+      'device-1',
+      buildMessages(100),
+      'batch-1',
+      undefined,
+      5,
+      plan,
+    )
 
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()
@@ -236,11 +320,19 @@ describe('SmsQueueService', () => {
 
   it('warns but still enqueues every wave when the spread exceeds the cap', async () => {
     await build({ BULK_DISPATCH_MAX_SPREAD_HOURS: 1 })
-    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined)
 
-    await service.addSendSmsJob('device-1', buildMessages(1000), 'batch-1', undefined, 5)
+    await service.addSendSmsJob(
+      'device-1',
+      buildMessages(1000),
+      'batch-1',
+      undefined,
+      5,
+    )
 
-    expect(queueAdd).toHaveBeenCalledTimes(20)
+    expect(queueEnqueue).toHaveBeenCalledTimes(20)
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls[0][0]).toContain('batch-1')
     warn.mockRestore()

@@ -1,14 +1,12 @@
-import { Types } from 'mongoose'
 import { apiKeyUsageUpdate } from './api-key-usage'
 
 describe('apiKeyUsageUpdate', () => {
-  const keyId = new Types.ObjectId()
+  const keyId = '000000000000000000000001'
 
   it('records the key on a device that has none yet', () => {
     const update = apiKeyUsageUpdate({}, keyId)
 
-    expect(update.apiKey).toBeInstanceOf(Types.ObjectId)
-    expect(String(update.apiKey)).toBe(String(keyId))
+    expect(update.apiKey).toBe(keyId)
     expect(Object.keys(update)).toEqual(['apiKey'])
   })
 
@@ -21,7 +19,7 @@ describe('apiKeyUsageUpdate', () => {
   })
 
   it('records a different key', () => {
-    const otherKeyId = new Types.ObjectId()
+    const otherKeyId = '000000000000000000000002'
 
     expect(
       String(apiKeyUsageUpdate({ apiKey: keyId }, otherKeyId).apiKey),

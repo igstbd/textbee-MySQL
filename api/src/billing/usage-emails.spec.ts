@@ -1,4 +1,4 @@
-import { BillingNotificationType as T } from './schemas/billing-notification.schema'
+import { BillingNotificationType as T } from './billing-notification-type'
 import { localMidnight, planLabel, usageEmailKey } from './usage-emails'
 
 describe('usageEmailKey', () => {

@@ -1,16 +1,8 @@
 import { Injectable } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model, Types } from 'mongoose'
+import { InjectRepository } from '@nestjs/typeorm'
+import { DataSource, Repository } from 'typeorm'
 import { PAID_MONTHLY_LIMIT_MULTIPLIER } from '../billing/billing.service'
-import { Plan, PlanDocument } from '../billing/schemas/plan.schema'
-import {
-  Subscription,
-  SubscriptionDocument,
-} from '../billing/schemas/subscription.schema'
-import { Device, DeviceDocument } from '../gateway/schemas/device.schema'
-import { SMS, SMSDocument } from '../gateway/schemas/sms.schema'
-import { loadSmsPermissionStatus } from '../gateway/sms-permission-status'
-import { User, UserDocument } from '../users/schemas/user.schema'
+import { UserEntity } from '../database/entities/user.entity'
 import { EvaluationContext } from './rules/types'
 import {
   allowancePercent,
@@ -18,7 +10,12 @@ import {
   dailyWindowStart,
   periodAnchor,
 } from './rules/usage-window'
-import { NotificationSettings } from './schemas/notification-settings.schema'
+import { NotificationSettingsEntity } from '../database/entities/notification.entity'
+import {
+  hoursSincePermissionFailure,
+  needsSmsPermission,
+  permissionFailureAt,
+} from './rules/sms-permission'
 
 // The resolver half of the attribute registry. The same attributes are resolved
 // attributes from the same stored data, so its preview cannot disagree with what
@@ -31,17 +28,27 @@ import { NotificationSettings } from './schemas/notification-settings.schema'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-const daysSince = (value: Date | null | undefined, now: Date): number | undefined =>
-  value ? Math.floor((now.getTime() - new Date(value).getTime()) / DAY_MS) : undefined
+const daysSince = (
+  value: Date | null | undefined,
+  now: Date,
+): number | undefined =>
+  value
+    ? Math.floor((now.getTime() - new Date(value).getTime()) / DAY_MS)
+    : undefined
 
-const daysUntil = (value: Date | null | undefined, now: Date): number | undefined =>
-  value ? Math.floor((new Date(value).getTime() - now.getTime()) / DAY_MS) : undefined
+const daysUntil = (
+  value: Date | null | undefined,
+  now: Date,
+): number | undefined =>
+  value
+    ? Math.floor((new Date(value).getTime() - now.getTime()) / DAY_MS)
+    : undefined
 
 const groupOf = (key: string): string => key.split('.')[0]
 
 export interface BuildContextInput {
-  user: UserDocument
-  settings: Pick<NotificationSettings, 'latestAppVersionCode'>
+  user: UserEntity & { _id: any }
+  settings: Pick<NotificationSettingsEntity, 'latestAppVersionCode'>
   now: Date
   /** Attribute keys mentioned by the candidates being evaluated. */
   referenced: Iterable<string>
@@ -56,13 +63,9 @@ interface EffectiveLimits {
 @Injectable()
 export class NotificationContextLoader {
   constructor(
-    @InjectModel(Subscription.name)
-    private readonly subscriptionModel: Model<SubscriptionDocument>,
-    @InjectModel(Plan.name) private readonly planModel: Model<PlanDocument>,
-    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
-    @InjectModel(SMS.name) private readonly smsModel: Model<SMSDocument>,
-    @InjectModel(Device.name)
-    private readonly deviceModel: Model<DeviceDocument>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
+    private readonly dataSource: DataSource,
   ) {}
 
   async build(input: BuildContextInput): Promise<EvaluationContext> {
@@ -85,12 +88,15 @@ export class NotificationContextLoader {
 
     if (needsWaiver) {
       context['user.verificationWaived'] = await this.verificationWaived(
-        user._id,
+        String(user._id),
       )
     }
 
     if (needsSending) {
-      context = { ...context, ...(await this.sendingContext(user._id, now)) }
+      context = {
+        ...context,
+        ...(await this.sendingContext(String(user._id), now)),
+      }
     }
 
     if (needsSubscription) {
@@ -101,7 +107,7 @@ export class NotificationContextLoader {
       if (needsUsage) {
         context = {
           ...context,
-          ...(await this.usageContext(user._id, now, limits)),
+          ...(await this.usageContext(String(user._id), now, limits)),
         }
       }
     }
@@ -109,7 +115,7 @@ export class NotificationContextLoader {
     return context
   }
 
-  private userContext(user: UserDocument, now: Date): EvaluationContext {
+  private userContext(user: any, now: Date): EvaluationContext {
     return {
       'user.accountAgeDays': daysSince((user as any).createdAt, now),
       // A real boolean, not the raw date. Unverified accounts have no date at
@@ -128,7 +134,7 @@ export class NotificationContextLoader {
     }
   }
 
-  private clientContext(user: UserDocument, now: Date): EvaluationContext {
+  private clientContext(user: any, now: Date): EvaluationContext {
     // client.last only fills in over time, so a recent account may have nothing
     // but its signup client.
     const client = user.client?.last ?? user.client?.signup
@@ -140,14 +146,14 @@ export class NotificationContextLoader {
     }
   }
 
-  private onboardingContext(user: UserDocument): EvaluationContext {
+  private onboardingContext(user: any): EvaluationContext {
     return {
       'onboarding.completed': Boolean(user.onboarding?.completedAt),
       'onboarding.currentStepId': user.onboarding?.currentStepId ?? undefined,
     }
   }
 
-  private milestonesContext(user: UserDocument, now: Date): EvaluationContext {
+  private milestonesContext(user: any, now: Date): EvaluationContext {
     // These were added in September 2026 and not backfilled, so an older
     // account reads as never having reached a step it in fact reached. The
     // backfill in user-rollup.service fills them in; until it has run for an
@@ -169,12 +175,12 @@ export class NotificationContextLoader {
   }
 
   private statsContext(
-    user: UserDocument,
-    settings: Pick<NotificationSettings, 'latestAppVersionCode'>,
+    user: UserEntity & { _id: any },
+    settings: Pick<NotificationSettingsEntity, 'latestAppVersionCode'>,
   ): EvaluationContext {
     // Straight off the rollup. Deriving these here instead would mean scanning
     // every device document on every dashboard load.
-    const rollup = user.rollup
+    const rollup: any = user.rollup
     // Nothing here is trusted until the rollup has actually been computed.
     // Without this gate an account nobody has measured reads as owning zero
     // devices, which is a targetable fact rather than an absence, and campaigns
@@ -199,28 +205,45 @@ export class NotificationContextLoader {
   }
 
   private async subscriptionContext(
-    user: UserDocument,
+    user: UserEntity & { _id: any },
     now: Date,
   ): Promise<{ context: EvaluationContext; limits: EffectiveLimits }> {
-    const subscription = await this.subscriptionModel
-      .findOne({ user: user._id, isActive: true })
-      .populate('plan')
-      .lean()
+    const [subscription] = await this.dataSource.query(
+      `SELECT s.status, s.cancel_at_period_end AS cancelAtPeriodEnd,
+              s.current_period_end AS currentPeriodEnd,
+              s.subscription_start_date AS subscriptionStartDate,
+              s.created_at AS createdAt,
+              s.custom_monthly_limit AS customMonthlyLimit,
+              s.custom_daily_limit AS customDailyLimit,
+              p.name AS planName, p.monthly_price AS monthlyPrice,
+              p.monthly_limit AS monthlyLimit, p.daily_limit AS dailyLimit
+         FROM subscriptions s
+         LEFT JOIN plans p ON p.id = s.plan_id
+        WHERE s.user_id = ? AND s.is_active = 1
+        LIMIT 1`,
+      [String(user._id)],
+    )
 
     // An account with no subscription row is on free and active, which is how
     // the rest of the app already treats it.
-    const plan: any = subscription?.plan
-      ? subscription.plan
-      : await this.planModel.findOne({ name: 'free' }).lean()
+    const [freePlan] = subscription?.planName
+      ? [subscription]
+      : await this.dataSource.query(
+          `SELECT name AS planName, monthly_price AS monthlyPrice,
+                  monthly_limit AS monthlyLimit, daily_limit AS dailyLimit
+             FROM plans WHERE name = ? LIMIT 1`,
+          ['free'],
+        )
 
-    const planName: string | undefined = plan?.name
+    const planName: string | undefined = freePlan?.planName
     const isPaid = Boolean(
-      planName && planName !== 'free' && (plan?.monthlyPrice ?? 0) > 0,
+      planName && planName !== 'free' && (freePlan?.monthlyPrice ?? 0) > 0,
     )
 
     // Custom overrides on the subscription win over the plan's own limits.
-    const monthlyLimit = subscription?.customMonthlyLimit ?? plan?.monthlyLimit
-    const dailyLimit = subscription?.customDailyLimit ?? plan?.dailyLimit
+    const monthlyLimit =
+      subscription?.customMonthlyLimit ?? freePlan?.monthlyLimit
+    const dailyLimit = subscription?.customDailyLimit ?? freePlan?.dailyLimit
 
     // Paid plans may run a little past the nominal monthly limit before sends
     // are refused, so measuring against the plain limit would report 100% while
@@ -233,12 +256,12 @@ export class NotificationContextLoader {
 
     const anchor =
       periodAnchor({
-        signupAt: (user as any).createdAt ?? user._id.getTimestamp(),
+        signupAt: user.createdAt ?? now,
         subscription: subscription
           ? {
               planName,
               subscriptionStartDate: subscription.subscriptionStartDate,
-              createdAt: (subscription as any).createdAt,
+              createdAt: subscription.createdAt,
             }
           : null,
       }) ?? now
@@ -265,7 +288,7 @@ export class NotificationContextLoader {
   }
 
   private async usageContext(
-    userId: Types.ObjectId,
+    userId: string,
     now: Date,
     limits: EffectiveLimits,
   ): Promise<EvaluationContext> {
@@ -273,23 +296,14 @@ export class NotificationContextLoader {
     // than read from a stored counter. A number that disagreed with the real
     // wall would make these warnings lie.
     const [dailyCount, monthlyCount] = await Promise.all([
-      this.smsModel.countDocuments({
-        user: userId,
-        createdAt: { $gte: dailyWindowStart(now) },
-      }),
-      this.smsModel.countDocuments({
-        user: userId,
-        createdAt: { $gte: limits.monthlyPeriodStart },
-      }),
+      this.countSms(userId, dailyWindowStart(now)),
+      this.countSms(userId, limits.monthlyPeriodStart),
     ])
 
     return {
       'usage.dailyCount': dailyCount,
       'usage.monthlyCount': monthlyCount,
-      'usage.dailyPercent': allowancePercent(
-        dailyCount,
-        limits.dailyAllowance,
-      ),
+      'usage.dailyPercent': allowancePercent(dailyCount, limits.dailyAllowance),
       'usage.monthlyPercent': allowancePercent(
         monthlyCount,
         limits.monthlyAllowance,
@@ -297,16 +311,19 @@ export class NotificationContextLoader {
     }
   }
 
+  private async countSms(userId: string, since: Date): Promise<number> {
+    const [row] = await this.dataSource.query(
+      'SELECT COUNT(*) AS count FROM sms WHERE user_id = ? AND created_at >= ?',
+      [userId, since],
+    )
+    return Number(row?.count ?? 0)
+  }
+
   private async sendingContext(
-    userId: Types.ObjectId,
+    userId: string,
     now: Date,
   ): Promise<EvaluationContext> {
-    const status = await loadSmsPermissionStatus(
-      this.smsModel,
-      this.deviceModel,
-      userId,
-      now,
-    )
+    const status = await this.loadSmsPermissionStatus(userId, now)
     return {
       'sending.needsSmsPermission': status.needsSmsPermission ?? undefined,
       'sending.hoursSinceLastPermissionFailure':
@@ -314,13 +331,46 @@ export class NotificationContextLoader {
     }
   }
 
-  private async verificationWaived(userId: Types.ObjectId): Promise<boolean> {
-    // select:false, so it needs asking for explicitly. This is the field the
-    // dashboard can never see, which is why the old banner ignored it.
-    const record = await this.userModel
-      .findById(userId)
-      .select('+emailVerificationWaivedAt')
-      .lean()
-    return Boolean((record as any)?.emailVerificationWaivedAt)
+  private async verificationWaived(userId: string): Promise<boolean> {
+    const record = await this.userRepository
+      .createQueryBuilder('user')
+      .addSelect('user.emailVerificationWaivedAt')
+      .where('user._id = :userId', { userId })
+      .getOne()
+    return Boolean(record?.emailVerificationWaivedAt)
+  }
+
+  private async loadSmsPermissionStatus(userId: string, now: Date) {
+    const [last] = await this.dataSource.query(
+      `SELECT id, status, error_code AS errorCode, created_at AS createdAt,
+              updated_at AS updatedAt, failed_at AS failedAt,
+              device_id AS device, sim_subscription_id AS simSubscriptionId,
+              sim_slot_index AS simSlotIndex
+         FROM sms
+        WHERE user_id = ? AND type = 'SENT'
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1`,
+      [userId],
+    )
+    const [device] =
+      last?.status === 'failed' &&
+      last?.errorCode === 'PERMISSION_DENIED' &&
+      last.device
+        ? await this.dataSource.query(
+            `SELECT id, enabled, name, brand, model,
+                    app_state_info AS appStateInfo
+               FROM devices WHERE id = ? LIMIT 1`,
+            [last.device],
+          )
+        : []
+    const needs = needsSmsPermission(last, device)
+    return {
+      needsSmsPermission: needs,
+      hoursSinceFailure:
+        needs === true
+          ? hoursSincePermissionFailure(last, device, now)
+          : undefined,
+      failedAt: needs === true ? permissionFailureAt(last) : undefined,
+    }
   }
 }

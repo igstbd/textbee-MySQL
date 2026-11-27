@@ -1,11 +1,9 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model, Types } from 'mongoose'
-import { SMS } from './schemas/sms.schema'
-import { SMSBatch } from './schemas/sms-batch.schema'
+import { InjectRepository } from '@nestjs/typeorm'
+import { In, Repository } from 'typeorm'
+import { SmsEntity, SmsBatchEntity } from '../database/entities/gateway.entity'
 import { countMessageStatuses, summarizeBatch } from './batch-summary'
 
-// Batches above this size are recalculated at most once per window
 export const LARGE_BATCH_THRESHOLD = 50
 export const LARGE_BATCH_REFRESH_MS = 10_000
 
@@ -13,30 +11,28 @@ const STALE_PROCESSING_MS = 10 * 60 * 1000
 const STALE_PROCESSING_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000
 const STALE_PROCESSING_LIMIT = 200
 
-type BatchState = {
-  _id: Types.ObjectId
-  recipientCount?: number
-  status?: string
-  completedAt?: Date
-}
+type BatchState = Pick<
+  SmsBatchEntity,
+  '_id' | 'recipientCount' | 'status' | 'completedAt'
+>
 
-function toObjectId(id: unknown): Types.ObjectId | null {
-  const raw = (id as { _id?: unknown })?._id ?? id
-  if (raw instanceof Types.ObjectId) return raw
+function toId(value: unknown): string | null {
+  const raw = (value as { _id?: unknown })?._id ?? value
   const text = raw == null ? '' : String(raw)
-  return Types.ObjectId.isValid(text) ? new Types.ObjectId(text) : null
+  return /^[a-f\d]{24}$/i.test(text) ? text : null
 }
 
 @Injectable()
 export class SmsBatchStatusService implements OnModuleDestroy {
   private readonly logger = new Logger(SmsBatchStatusService.name)
   private readonly timers = new Map<string, NodeJS.Timeout>()
-  // Batches whose last refresh failed, retried by the cron
-  private readonly failed = new Map<string, Types.ObjectId>()
+  private readonly failed = new Map<string, string>()
 
   constructor(
-    @InjectModel(SMS.name) private smsModel: Model<SMS>,
-    @InjectModel(SMSBatch.name) private smsBatchModel: Model<SMSBatch>,
+    @InjectRepository(SmsEntity)
+    private readonly smsRepository: Repository<SmsEntity>,
+    @InjectRepository(SmsBatchEntity)
+    private readonly batchRepository: Repository<SmsBatchEntity>,
   ) {}
 
   onModuleDestroy() {
@@ -44,14 +40,10 @@ export class SmsBatchStatusService implements OnModuleDestroy {
     this.timers.clear()
   }
 
-  // Call after any message status change. Never throws.
   async refresh(batchIds: unknown[]): Promise<void> {
-    const ids = this.uniqueIds(batchIds).filter(
-      (id) => !this.timers.has(id.toHexString()),
-    )
+    const ids = this.uniqueIds(batchIds).filter((id) => !this.timers.has(id))
     if (ids.length === 0) return
     try {
-
       const batches = await this.loadBatches(ids)
       const now: BatchState[] = []
       for (const batch of batches) {
@@ -63,12 +55,13 @@ export class SmsBatchStatusService implements OnModuleDestroy {
       }
       await this.write(now)
     } catch (error) {
-      this.logger.warn(`Batch refresh failed: ${error?.message}`)
+      this.logger.warn(
+        `Batch refresh failed: ${(error as Error)?.message ?? error}`,
+      )
       this.markFailed(ids)
     }
   }
 
-  // Retries batches whose refresh failed. Never throws.
   async retryFailed(): Promise<number> {
     const ids = [...this.failed.values()]
     this.failed.clear()
@@ -76,128 +69,135 @@ export class SmsBatchStatusService implements OnModuleDestroy {
     return ids.length
   }
 
-  private markFailed(ids: Types.ObjectId[]) {
-    for (const id of ids) this.failed.set(id.toHexString(), id)
-  }
-
-  // Recalculates status and counters from the batches' messages
-  async recompute(batchIds: Types.ObjectId[]): Promise<void> {
+  async recompute(batchIds: string[]): Promise<void> {
     await this.write(await this.loadBatches(batchIds))
   }
 
-  // Catches batches whose last refresh was lost, e.g. to a restart
   async recomputeStaleProcessing(now = new Date()): Promise<number> {
-    const stale = await this.smsBatchModel
-      .find({
-        status: 'processing',
-        createdAt: { $gte: new Date(now.getTime() - STALE_PROCESSING_LOOKBACK_MS) },
-        $or: [
-          { statusCheckedAt: { $exists: false } },
-          { statusCheckedAt: { $lt: new Date(now.getTime() - STALE_PROCESSING_MS) } },
-        ],
-      } as any)
-      .select({ _id: 1 })
-      .limit(STALE_PROCESSING_LIMIT)
-      .lean()
+    const lookback = new Date(now.getTime() - STALE_PROCESSING_LOOKBACK_MS)
+    const staleBefore = new Date(now.getTime() - STALE_PROCESSING_MS)
+    const stale = await this.batchRepository
+      .createQueryBuilder('batch')
+      .select(['batch._id'])
+      .where('batch.status = :status', { status: 'processing' })
+      .andWhere('batch.createdAt >= :lookback', { lookback })
+      .andWhere(
+        '(batch.statusCheckedAt IS NULL OR batch.statusCheckedAt < :staleBefore)',
+        { staleBefore },
+      )
+      .take(STALE_PROCESSING_LIMIT)
+      .getMany()
     if (stale.length > 0) {
-      await this.recompute(stale.map((batch) => batch._id as Types.ObjectId))
+      await this.recompute(stale.map((batch) => batch._id))
     }
     return stale.length
   }
 
-  private uniqueIds(batchIds: unknown[]): Types.ObjectId[] {
-    const unique = new Map<string, Types.ObjectId>()
-    for (const id of batchIds) {
-      const objectId = toObjectId(id)
-      if (objectId) unique.set(objectId.toHexString(), objectId)
-    }
-    return [...unique.values()]
+  private uniqueIds(batchIds: unknown[]): string[] {
+    return [...new Set(batchIds.map(toId).filter((id): id is string => !!id))]
   }
 
-  private async loadBatches(ids: Types.ObjectId[]): Promise<BatchState[]> {
-    if (ids.length === 0) return []
-    return this.smsBatchModel
-      .find({ _id: { $in: ids } })
-      .select({ recipientCount: 1, status: 1, completedAt: 1 })
-      .lean<BatchState[]>()
+  private markFailed(ids: string[]) {
+    for (const id of ids) this.failed.set(id, id)
   }
 
-  // One aggregate and one bulk write for any number of batches
+  private loadBatches(ids: string[]): Promise<BatchState[]> {
+    if (ids.length === 0) return Promise.resolve([])
+    return this.batchRepository.find({
+      where: { _id: In(ids) },
+      select: {
+        _id: true,
+        recipientCount: true,
+        status: true,
+        completedAt: true,
+      },
+    })
+  }
+
   private async write(batches: BatchState[]): Promise<void> {
     if (batches.length === 0) return
     const checkedAt = new Date()
-    const rows = await this.smsModel
-      .aggregate<{ _id: { batch: Types.ObjectId; status: string | null }; n: number }>([
-        { $match: { smsBatch: { $in: batches.map((batch) => batch._id) } } },
-        {
-          $group: {
-            _id: { batch: '$smsBatch', status: '$status' },
-            n: { $sum: 1 },
-          },
-        },
-      ])
-      .read('primary')
+    const rows = await this.smsRepository
+      .createQueryBuilder('sms')
+      .select('sms.smsBatch', 'batch')
+      .addSelect('sms.status', 'status')
+      .addSelect('COUNT(*)', 'count')
+      .where('sms.smsBatch IN (:...ids)', {
+        ids: batches.map((batch) => batch._id),
+      })
+      .groupBy('sms.smsBatch')
+      .addGroupBy('sms.status')
+      .getRawMany<{ batch: string; status: string | null; count: string }>()
 
     const byBatch = new Map<string, Array<{ _id: string | null; n: number }>>()
     for (const row of rows) {
-      const key = String(row._id.batch)
-      if (!byBatch.has(key)) byBatch.set(key, [])
-      byBatch.get(key)!.push({ _id: row._id.status, n: row.n })
+      const list = byBatch.get(row.batch) ?? []
+      list.push({ _id: row.status, n: Number(row.count) })
+      byBatch.set(row.batch, list)
     }
 
-    const writes = batches.map((batch) => ({
-      updateOne: {
-        // A slower pass that read older data must not overwrite a newer one
-        filter: {
-          _id: batch._id,
-          $or: [
-            { statusCheckedAt: { $exists: false } },
-            { statusCheckedAt: { $lte: checkedAt } },
-          ],
-        },
-        update: this.updateFor(batch, byBatch.get(String(batch._id)) ?? [], checkedAt),
-      },
-    }))
-    await this.smsBatchModel.bulkWrite(writes as any, { ordered: false })
+    for (const batch of batches) {
+      const values = this.updateFor(
+        batch,
+        byBatch.get(batch._id) ?? [],
+        checkedAt,
+      )
+      await this.batchRepository
+        .createQueryBuilder()
+        .update(SmsBatchEntity)
+        .set(values)
+        .where('_id = :id', { id: batch._id })
+        .andWhere(
+          '(status_checked_at IS NULL OR status_checked_at <= :checkedAt)',
+          { checkedAt },
+        )
+        .execute()
+    }
   }
 
   private updateFor(
     batch: BatchState,
     rows: Array<{ _id: string | null; n: number }>,
     checkedAt: Date,
-  ): Record<string, any> {
-    const { total, status, ...counts } = summarizeBatch(countMessageStatuses(rows))
-
-    // A batch left with no messages cannot finish, so it stops waiting
+  ): Partial<SmsBatchEntity> {
+    const { total, status, ...counts } = summarizeBatch(
+      countMessageStatuses(rows),
+    )
     if (total === 0) {
-      return batch.status === 'processing'
-        ? { $set: { status: 'unknown', statusCheckedAt: checkedAt } }
-        : { $set: { statusCheckedAt: checkedAt } }
-    }
-
-    if (status === 'processing') {
       return {
-        $set: { status, ...counts, statusCheckedAt: checkedAt },
-        $unset: { completedAt: 1 },
+        ...(batch.status === 'processing' ? { status: 'unknown' } : {}),
+        statusCheckedAt: checkedAt,
       }
     }
-    // Keeps the time the batch first reached this status
-    const completedAt =
-      batch.status === status && batch.completedAt ? batch.completedAt : checkedAt
-    return { $set: { status, ...counts, statusCheckedAt: checkedAt, completedAt } }
+    if (status === 'processing') {
+      return {
+        status,
+        ...counts,
+        statusCheckedAt: checkedAt,
+        completedAt: null,
+      }
+    }
+    return {
+      status,
+      ...counts,
+      statusCheckedAt: checkedAt,
+      completedAt:
+        batch.status === status && batch.completedAt
+          ? batch.completedAt
+          : checkedAt,
+    }
   }
 
-  private schedule(batchId: Types.ObjectId) {
-    const key = batchId.toHexString()
-    if (this.timers.has(key)) return
+  private schedule(batchId: string) {
+    if (this.timers.has(batchId)) return
     const timer = setTimeout(() => {
-      this.timers.delete(key)
+      this.timers.delete(batchId)
       this.recompute([batchId]).catch((error) => {
-        this.logger.warn(`Batch ${key} recompute failed: ${error?.message}`)
+        this.logger.warn(`Batch ${batchId} recompute failed: ${error?.message}`)
         this.markFailed([batchId])
       })
     }, LARGE_BATCH_REFRESH_MS)
     timer.unref?.()
-    this.timers.set(key, timer)
+    this.timers.set(batchId, timer)
   }
 }

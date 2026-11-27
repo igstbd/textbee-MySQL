@@ -59,6 +59,12 @@ import {
   deviceRouteIpLimit,
 } from './guards/device-route-throttle.guard'
 import { parseMessageQuery } from './message-query'
+import { isDatabaseId } from '../database/id'
+
+function requestApiKeyId(request: any): string | undefined {
+  const id = String(request?.apiKey?._id ?? '')
+  return isDatabaseId(id) ? id.toLowerCase() : undefined
+}
 
 const DEVICE_ID_PARAM = {
   name: 'id',
@@ -159,7 +165,7 @@ export class GatewayController {
     const data = await this.gatewayService.registerDevice(
       pickDeviceWritableFields(input),
       req.user,
-      req.apiKey?._id,
+      requestApiKeyId(req),
     )
     return { data }
   }
@@ -264,7 +270,7 @@ export class GatewayController {
     const data = await this.gatewayService.heartbeat(
       deviceId,
       input,
-      req.apiKey?._id,
+      requestApiKeyId(req),
     )
     return data
   }

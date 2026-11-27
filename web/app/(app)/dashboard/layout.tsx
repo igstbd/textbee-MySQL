@@ -7,7 +7,6 @@ import { NotificationProvider } from '@/components/notifications/notification-pr
 import { NotificationTileStack } from '@/components/notifications/notification-tile-stack'
 import { NotificationModalHost } from '@/components/notifications/notification-modal-host'
 import Footer from '@/components/shared/footer'
-import MysqlMigrationBanner from '@/components/shared/mysql-migration-banner'
 import ThemeToggle from '@/components/shared/theme-toggle'
 import BreadcrumbNav from './(components)/breadcrumb-nav'
 import CommandMenu from './(components)/search/command-menu'
@@ -87,7 +86,6 @@ export default function DashboardLayout({
       {/* Main content, offset for the fixed sidebar on desktop. */}
       <div className='md:pl-60'>
         <BreadcrumbNav />
-        <MysqlMigrationBanner />
         <NotificationTileStack />
         <main id='main-content' tabIndex={-1}>
           {children}

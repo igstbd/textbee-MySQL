@@ -5,13 +5,11 @@ import {
   HttpException,
   HttpStatus,
 } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { isValidObjectId, Model, Types } from 'mongoose'
-import {
-  SupportMessage,
-  SupportMessageDocument,
-} from './schemas/support-message.schema'
-import { User, UserDocument } from '../users/schemas/user.schema'
+import { InjectRepository } from '@nestjs/typeorm'
+import { randomBytes } from 'crypto'
+import { Repository } from 'typeorm'
+import { SupportMessageEntity } from '../database/entities/support.entity'
+import { UserEntity } from '../database/entities/user.entity'
 import {
   CreateSupportMessageDto,
   SupportCategory,
@@ -22,24 +20,32 @@ import { firstName } from '../mail/first-name'
 @Injectable()
 export class SupportService {
   constructor(
-    @InjectModel(SupportMessage.name)
-    private supportMessageModel: Model<SupportMessageDocument>,
-    @InjectModel(User.name) private userModel: Model<UserDocument>,
+    @InjectRepository(SupportMessageEntity)
+    private readonly supportMessageRepository: Repository<SupportMessageEntity>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
     private readonly mailService: MailService,
   ) {}
 
   async createSupportMessage(
     createSupportMessageDto: CreateSupportMessageDto,
   ): Promise<{ message: string }> {
-    const { turnstileToken, ...sanitizedDto } = createSupportMessageDto
+    const sanitizedDto = { ...createSupportMessageDto }
+    delete sanitizedDto.turnstileToken
+    if (sanitizedDto.user) {
+      sanitizedDto.user = String(sanitizedDto.user).toLowerCase()
+    }
     try {
       // Check rate limit: max 3 requests per 24 hours.
       // Keyed on the authenticated user, not the self-reported email.
       const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
-      const recentRequestsCount = await this.supportMessageModel.countDocuments({
-        user: sanitizedDto.user,
-        createdAt: { $gte: twentyFourHoursAgo },
-      })
+      const recentRequestsCount = await this.supportMessageRepository
+        .createQueryBuilder('support')
+        .where('support.user = :user', { user: sanitizedDto.user })
+        .andWhere('support.createdAt >= :cutoff', {
+          cutoff: twentyFourHoursAgo,
+        })
+        .getCount()
 
       if (recentRequestsCount >= 3) {
         throw new HttpException(
@@ -49,40 +55,47 @@ export class SupportService {
       }
 
       // Create and save the support message
-      const createdMessage = new this.supportMessageModel(sanitizedDto)
-      const savedMessage = await createdMessage.save()
+      const savedMessage = await this.supportMessageRepository.save({
+        ...sanitizedDto,
+        id: randomBytes(12).toString('hex'),
+      })
 
       // Determine if the user is registered
       let user = null
       if (
         sanitizedDto.user &&
-        isValidObjectId(sanitizedDto.user)
+        /^[0-9a-f]{24}$/i.test(String(sanitizedDto.user))
       ) {
-        user = await this.userModel.findById(sanitizedDto.user)
+        user = await this.userRepository.findOneBy({
+          _id: String(sanitizedDto.user),
+        })
       }
 
       // Send confirmation email to user
-      await this.mailService.sendEmailFromTemplate({
-        from: 'support@textbee.dev',
-        to: createSupportMessageDto.email,
-        cc: process.env.ADMIN_EMAIL,
-        subject: `Support Request Submitted: ${createSupportMessageDto.category}-${savedMessage._id}`,
-        template: 'customer-support-confirmation',
-        context: {
-          name: firstName(createSupportMessageDto.name),
-          email: sanitizedDto.email,
-          phone: sanitizedDto.phone || 'Not provided',
-          category: sanitizedDto.category,
-          message: sanitizedDto.message,
-          appLogoUrl:
-            process.env.APP_LOGO_URL || 'https://textbee.dev/logo.png',
-          currentYear: new Date().getFullYear(),
+      await this.mailService.sendEmailFromTemplate(
+        {
+          from: 'support@textbee.dev',
+          to: createSupportMessageDto.email,
+          cc: process.env.ADMIN_EMAIL,
+          subject: `Support Request Submitted: ${createSupportMessageDto.category}-${savedMessage.id}`,
+          template: 'customer-support-confirmation',
+          context: {
+            name: firstName(createSupportMessageDto.name),
+            email: sanitizedDto.email,
+            phone: sanitizedDto.phone || 'Not provided',
+            category: sanitizedDto.category,
+            message: sanitizedDto.message,
+            appLogoUrl:
+              process.env.APP_LOGO_URL || 'https://textbee.dev/logo.png',
+            currentYear: new Date().getFullYear(),
+          },
         },
-      }, {
-        userId: user?._id,
-        category: 'support',
-        meta: { supportMessageId: savedMessage._id },
-      })
+        {
+          userId: user?._id,
+          category: 'support',
+          meta: { supportMessageId: savedMessage.id },
+        },
+      )
 
       return { message: 'Support request submitted successfully' }
     } catch (error) {
@@ -95,25 +108,26 @@ export class SupportService {
   async requestAccountDeletion(
     createSupportMessageDto: CreateSupportMessageDto,
   ): Promise<{ message: string }> {
-    const { turnstileToken, ...sanitizedDto } = createSupportMessageDto
+    const sanitizedDto = { ...createSupportMessageDto }
+    delete sanitizedDto.turnstileToken
     try {
       // Check if user exists
       if (
         !sanitizedDto.user ||
-        !isValidObjectId(sanitizedDto.user)
+        !/^[0-9a-f]{24}$/i.test(String(sanitizedDto.user))
       ) {
         throw new NotFoundException('User not found')
       }
 
-      const userId = new Types.ObjectId(sanitizedDto.user.toString())
-      const user = await this.userModel.findById(userId)
+      const userId = String(sanitizedDto.user).toLowerCase()
+      const user = await this.userRepository.findOneBy({ _id: userId })
 
       if (!user) {
         throw new NotFoundException('User not found')
       }
 
       // Check if user has already requested deletion
-      const existingRequest = await this.supportMessageModel.findOne({
+      const existingRequest = await this.supportMessageRepository.findOneBy({
         user: userId,
         category: SupportCategory.ACCOUNT_DELETION,
       })
@@ -125,13 +139,13 @@ export class SupportService {
       }
 
       // Create and save the support message
-      const createdMessage = new this.supportMessageModel(
-        sanitizedDto,
-      )
-      const savedMessage = await createdMessage.save()
+      const savedMessage = await this.supportMessageRepository.save({
+        ...sanitizedDto,
+        id: randomBytes(12).toString('hex'),
+      })
 
       // Update user's account deletion requested timestamp
-      await this.userModel.updateOne(
+      await this.userRepository.update(
         { _id: userId },
         {
           accountDeletionRequestedAt: new Date(),
@@ -140,25 +154,28 @@ export class SupportService {
       )
 
       // Send confirmation email
-      await this.mailService.sendEmailFromTemplate({
-        from: 'support@textbee.dev',
-        to: user.email,
-        cc: process.env.ADMIN_EMAIL,
-        subject: `Account Deletion Request: ${savedMessage._id}`,
-        template: 'account-deletion-request',
-        context: {
-          name: firstName(user.name),
-          email: user.email,
-          message: sanitizedDto.message || 'No reason provided',
-          appLogoUrl:
-            process.env.APP_LOGO_URL || 'https://textbee.dev/logo.png',
-          currentYear: new Date().getFullYear(),
+      await this.mailService.sendEmailFromTemplate(
+        {
+          from: 'support@textbee.dev',
+          to: user.email,
+          cc: process.env.ADMIN_EMAIL,
+          subject: `Account Deletion Request: ${savedMessage.id}`,
+          template: 'account-deletion-request',
+          context: {
+            name: firstName(user.name),
+            email: user.email,
+            message: sanitizedDto.message || 'No reason provided',
+            appLogoUrl:
+              process.env.APP_LOGO_URL || 'https://textbee.dev/logo.png',
+            currentYear: new Date().getFullYear(),
+          },
         },
-      }, {
-        userId: user._id,
-        category: 'support',
-        meta: { supportMessageId: savedMessage._id },
-      })
+        {
+          userId: user._id,
+          category: 'support',
+          meta: { supportMessageId: savedMessage.id },
+        },
+      )
 
       return { message: 'Account deletion request submitted successfully' }
     } catch (error) {

@@ -1,7 +1,6 @@
-import { OnQueueFailed, Process, Processor } from '@nestjs/bull'
-import { InjectModel } from '@nestjs/mongoose'
-import { Job } from 'bull'
-import { Model, Types } from 'mongoose'
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common'
+import { InjectRepository } from '@nestjs/typeorm'
+import { DataSource, Repository } from 'typeorm'
 import { MailService } from '../../mail/mail.service'
 import {
   formatCount,
@@ -10,18 +9,16 @@ import {
   sanitizeUserText,
   TemplateVars,
 } from '../../mail/email-render'
-import { billingEmailUrl, scaleUpgradeUrl, upgradeUrl } from '../../mail/email-links'
 import {
-  SentEmail,
-  SentEmailDocument,
-} from '../../mail/schemas/sent-email.schema'
-import { User, UserDocument } from '../../users/schemas/user.schema'
-import { Device, DeviceDocument } from '../../gateway/schemas/device.schema'
-import { Plan, PlanDocument } from '../schemas/plan.schema'
+  billingEmailUrl,
+  scaleUpgradeUrl,
+  upgradeUrl,
+} from '../../mail/email-links'
+import { UserEntity } from '../../database/entities/user.entity'
 import {
-  BillingNotification,
-  BillingNotificationDocument,
-} from '../schemas/billing-notification.schema'
+  BillingNotificationEntity,
+  PlanEntity,
+} from '../billing.entity'
 import { noticePeriodStart } from '../billing-notifications.service'
 import { localMidnight, planLabel, USAGE_EMAIL_LIMITS } from '../usage-emails'
 import {
@@ -29,10 +26,15 @@ import {
   LivePromotion,
   planPromotion,
 } from '../checkout-promotion.service'
+import {
+  BackgroundJobHandlerContext,
+  BackgroundQueueService,
+} from '../../database/background-queue.service'
+import { isDatabaseId } from '../../database/id'
 
-type BillingNotificationJob = Job<{
-  notificationId: Types.ObjectId
-  userId: Types.ObjectId
+type BillingNotificationPayload = {
+  notificationId: string
+  userId: string
   type: string
   title: string
   message: string
@@ -40,13 +42,21 @@ type BillingNotificationJob = Job<{
   createdAt: Date
   sendEmail?: boolean
   emailKey?: string
-}>
+}
+
+type BillingNotificationJob = {
+  id: string
+  data: BillingNotificationPayload
+}
 
 const LABEL_PERIOD = 'Messages in this billing period'
 const LABEL_TODAY = 'Messages used today'
 
 // Notices queued before billing periods carry no reset time, so the send fails visibly.
-const resetDate = (meta: Record<string, any>, now: Date): string | undefined => {
+const resetDate = (
+  meta: Record<string, any>,
+  now: Date,
+): string | undefined => {
   const at = meta.monthlyResetAt ? new Date(meta.monthlyResetAt) : undefined
   return at && !Number.isNaN(at.getTime()) ? formatDateTime(at, now) : undefined
 }
@@ -56,13 +66,20 @@ const left = (limit: number, used: number) =>
 
 // Plan prices are stored in cents; a missing price leaves its value unset so the send fails visibly.
 const money = (cents: unknown): string | undefined =>
-  typeof cents === 'number' && cents > 0 ? `$${(cents / 100).toFixed(2)}` : undefined
+  typeof cents === 'number' && cents > 0
+    ? `$${(cents / 100).toFixed(2)}`
+    : undefined
 
-const priceVars = (prefix: string, plan: { monthlyPrice?: number; yearlyPrice?: number }) => ({
+const priceVars = (
+  prefix: string,
+  plan: { monthlyPrice?: number; yearlyPrice?: number },
+) => ({
   [`${prefix}Price`]: money(plan.monthlyPrice),
   [`${prefix}YearlyPrice`]: money(plan.yearlyPrice),
   [`${prefix}YearlyMonthly`]: money(
-    typeof plan.yearlyPrice === 'number' ? Math.round(plan.yearlyPrice / 12) : undefined,
+    typeof plan.yearlyPrice === 'number'
+      ? Math.round(plan.yearlyPrice / 12)
+      : undefined,
   ),
 })
 
@@ -89,14 +106,21 @@ const promoEndsOn = (iso: string | null): string =>
       }).format(new Date(iso))
     : ''
 
-const saleVars = (prefix: string, plan: Plan | undefined, live: LivePromotion | null) => {
+const saleVars = (
+  prefix: string,
+  plan: PlanEntity | undefined,
+  live: LivePromotion | null,
+) => {
   const sale = plan ? planPromotion(plan, live) : null
   return {
     [`${prefix}SalePrice`]: money(sale?.monthlyPrice) ?? '',
     [`${prefix}SaleYearlyPrice`]: money(sale?.yearlyPrice) ?? '',
     [`${prefix}SaleYearlyMonthly`]:
-      money(typeof sale?.yearlyPrice === 'number' ? Math.round(sale.yearlyPrice / 12) : undefined) ??
-      '',
+      money(
+        typeof sale?.yearlyPrice === 'number'
+          ? Math.round(sale.yearlyPrice / 12)
+          : undefined,
+      ) ?? '',
   }
 }
 
@@ -106,8 +130,8 @@ const PROMOTION_EMAIL_KEYS = ['U1', 'U2', 'U3', 'U4', 'U6']
 // The copy reads "X% off Pro, forever. Pro is {yearly} a year ... Ends {date}",
 // so every value stays empty unless all of that is true.
 const promotionVars = (
-  pro: Plan | undefined,
-  scale: Plan | undefined,
+  pro: PlanEntity | undefined,
+  scale: PlanEntity | undefined,
   live: LivePromotion | null,
 ): TemplateVars => {
   const proSale = pro ? planPromotion(pro, live) : null
@@ -128,24 +152,68 @@ const promotionVars = (
   }
 }
 
-@Processor('billing-notifications')
-export class BillingNotificationsProcessor {
+@Injectable()
+export class BillingNotificationsProcessor implements OnModuleInit {
+  private readonly logger = new Logger(BillingNotificationsProcessor.name)
+
   constructor(
     private readonly mailService: MailService,
-    @InjectModel(BillingNotification.name)
-    private readonly notificationModel: Model<BillingNotificationDocument>,
-    @InjectModel(User.name)
-    private readonly userModel: Model<UserDocument>,
-    @InjectModel(SentEmail.name)
-    private readonly sentEmailModel: Model<SentEmailDocument>,
-    @InjectModel(Plan.name)
-    private readonly planModel: Model<PlanDocument>,
-    @InjectModel(Device.name)
-    private readonly deviceModel: Model<DeviceDocument>,
+    @InjectRepository(BillingNotificationEntity)
+    private readonly notificationRepository: Repository<BillingNotificationEntity>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
+    @InjectRepository(PlanEntity)
+    private readonly planRepository: Repository<PlanEntity>,
+    private readonly dataSource: DataSource,
     private readonly checkoutPromotion: CheckoutPromotionService,
+    private readonly queue: BackgroundQueueService,
   ) {}
 
-  @Process({ name: 'send', concurrency: 1 })
+  onModuleInit(): void {
+    this.queue.registerHandler(
+      'billing-notifications',
+      'send',
+      async (payload, context: BackgroundJobHandlerContext) => {
+        if (
+          !isDatabaseId(payload.notificationId) ||
+          !isDatabaseId(payload.userId) ||
+          typeof payload.type !== 'string' ||
+          typeof payload.title !== 'string' ||
+          typeof payload.message !== 'string'
+        ) {
+          throw new Error('Invalid billing notification queue payload')
+        }
+        const createdAt = new Date(String(payload.createdAt))
+        if (Number.isNaN(createdAt.getTime())) {
+          throw new Error('Invalid billing notification creation time')
+        }
+        const meta =
+          typeof payload.meta === 'object' &&
+          payload.meta !== null &&
+          !Array.isArray(payload.meta)
+            ? (payload.meta as Record<string, any>)
+            : {}
+        await this.handleSend({
+          id: context.id,
+          data: {
+            notificationId: payload.notificationId,
+            userId: payload.userId,
+            type: payload.type,
+            title: payload.title,
+            message: payload.message,
+            meta,
+            createdAt,
+            ...(payload.sendEmail === true && { sendEmail: true }),
+            ...(typeof payload.emailKey === 'string' && {
+              emailKey: payload.emailKey,
+            }),
+          },
+        })
+      },
+      1,
+    )
+  }
+
   async handleSend(job: BillingNotificationJob) {
     const { emailKey, userId, notificationId, type } = job.data ?? {}
     // Jobs queued before templates carry no key and are dropped.
@@ -165,7 +233,12 @@ export class BillingNotificationsProcessor {
       return
     }
 
-    const vars = await this.buildVars(emailKey, userId, job.data.meta ?? {}, now)
+    const vars = await this.buildVars(
+      emailKey,
+      userId,
+      job.data.meta ?? {},
+      now,
+    )
     const result = await this.mailService.sendTemplated({
       key: emailKey,
       userId,
@@ -176,49 +249,62 @@ export class BillingNotificationsProcessor {
   }
 
   private async recordAttempt(
-    notificationId: Types.ObjectId,
+    notificationId: string,
     emailKey: string,
     result: 'sent' | 'skipped' | 'failed',
     at: Date,
   ) {
-    const update: Record<string, any> = {
-      $set: { lastEmailKey: emailKey, lastEmailAttemptAt: at, lastEmailResult: result },
+    const update: Partial<BillingNotificationEntity> = {
+      lastEmailKey: emailKey,
+      lastEmailAttemptAt: at,
+      lastEmailResult: result,
     }
     if (result === 'sent') {
-      update.$set.lastEmailSentAt = at
-      update.$inc = { sentEmailCount: 1 }
+      update.lastEmailSentAt = at
     }
-    await this.notificationModel.updateOne({ _id: notificationId }, update)
+    const query = this.notificationRepository
+      .createQueryBuilder()
+      .update()
+      .set({
+        ...update,
+        ...(result === 'sent' && { sentEmailCount: () => 'sent_email_count + 1' }),
+      })
+      .where('id = :notificationId', { notificationId })
+    await query.execute()
   }
 
   /** When this template is capped, the time its gate should count from; otherwise null. */
   async cappedFrom(
-    userId: Types.ObjectId | string,
+    userId: string,
     key: string,
     now: Date,
     periodStart?: Date,
   ): Promise<Date | null> {
     const { windowMs, perPeriod, maxInWindow } = USAGE_EMAIL_LIMITS[key]
-    const filter = (ms: number) => ({
-      user: new Types.ObjectId(String(userId)),
-      type: key,
-      status: 'sent' as const,
-      sentAt: { $gte: new Date(now.getTime() - ms) },
-    })
-    const lastFilter =
+    const lastSince =
       perPeriod && periodStart
-        ? { ...filter(windowMs), sentAt: { $gte: periodStart } }
-        : filter(windowMs)
-    const last = await this.sentEmailModel
-      .findOne(lastFilter)
-      .sort({ sentAt: -1 })
-      .select('sentAt')
-      .lean()
-    if (last?.sentAt) return new Date(last.sentAt)
+        ? periodStart
+        : new Date(now.getTime() - windowMs)
+    const lastRows = await this.dataSource.query(
+      'SELECT sent_at AS sentAt FROM sent_emails WHERE user_id = ? AND type = ? AND status = ? AND sent_at >= ? ORDER BY sent_at DESC LIMIT 1',
+      [String(userId), key, 'sent', lastSince],
+    )
+    if (lastRows[0]?.sentAt) return new Date(lastRows[0].sentAt)
     if (
       maxInWindow &&
-      (await this.sentEmailModel.countDocuments(filter(maxInWindow.windowMs))) >=
-        maxInWindow.count
+      Number(
+        (
+          await this.dataSource.query(
+            'SELECT COUNT(*) AS count FROM sent_emails WHERE user_id = ? AND type = ? AND status = ? AND sent_at >= ?',
+            [
+              String(userId),
+              key,
+              'sent',
+              new Date(now.getTime() - maxInWindow.windowMs),
+            ],
+          )
+        )[0]?.count ?? 0,
+      ) >= maxInWindow.count
     ) {
       return now
     }
@@ -227,11 +313,11 @@ export class BillingNotificationsProcessor {
 
   async buildVars(
     key: string,
-    userId: Types.ObjectId | string,
+    userId: string,
     meta: Record<string, any>,
     now: Date,
   ): Promise<TemplateVars> {
-    const user = new Types.ObjectId(String(userId))
+    const user = String(userId)
     const vars: TemplateVars = {
       billingUrl: billingEmailUrl(key),
       upgradeUrl: upgradeUrl(key),
@@ -251,10 +337,7 @@ export class BillingNotificationsProcessor {
       })
     }
     if (key === 'U3' || key === 'U4') {
-      const account = await this.userModel
-        .findById(user)
-        .select('signupCountry signupLocation.timezone access.lastLocation.timezone')
-        .lean()
+      const account = await this.userRepository.findOneBy({ _id: user })
       Object.assign(vars, {
         used: formatCount(meta.processedSmsToday),
         limit: formatCount(meta.dailyLimit),
@@ -263,20 +346,29 @@ export class BillingNotificationsProcessor {
         localMidnight: localMidnight(
           account?.signupCountry,
           now,
-          account?.access?.lastLocation?.timezone ?? account?.signupLocation?.timezone,
+          (account?.access as Record<string, any> | undefined)?.lastLocation
+            ?.timezone ??
+            (account?.signupLocation as Record<string, any> | undefined)?.timezone,
         ),
       })
     }
     if (key === 'U5') {
       // One template, two versions: batch size, or a batch larger than the room left.
       const daily = meta.roomWindow === 'daily'
-      const roomCase = meta.roomWindow === 'daily' || meta.roomWindow === 'monthly'
+      const roomCase =
+        meta.roomWindow === 'daily' || meta.roomWindow === 'monthly'
       const reset = resetDate(meta, now)
       Object.assign(vars, {
         attempted: formatCount(meta.attempted),
         bulkLimit: roomCase ? '' : formatCount(meta.bulkSendLimit),
-        roomLeft: roomCase ? pluralize(Number(meta.roomLeft), 'message', 'messages') : '',
-        roomWindow: roomCase ? (daily ? 'left today' : 'left in your monthly allowance') : '',
+        roomLeft: roomCase
+          ? pluralize(Number(meta.roomLeft), 'message', 'messages')
+          : '',
+        roomWindow: roomCase
+          ? daily
+            ? 'left today'
+            : 'left in your monthly allowance'
+          : '',
         roomResetNote: roomCase
           ? daily
             ? 'midnight UTC'
@@ -288,7 +380,10 @@ export class BillingNotificationsProcessor {
 
     if (key === 'U6') vars.deviceName = await this.deviceName(user)
     if (['U1', 'U2', 'U2_paid', 'U3', 'U4', 'U6'].includes(key)) {
-      const plans = await this.planModel.find({ name: { $in: ['pro', 'scale'] } }).lean()
+      const plans = await this.planRepository
+        .createQueryBuilder('plan')
+        .where('plan.name IN (:...names)', { names: ['pro', 'scale'] })
+        .getMany()
       const pro = plans.find((p) => p.name === 'pro')
       const scale = plans.find((p) => p.name === 'scale')
       // A missing plan leaves its values unset, so the send fails visibly.
@@ -311,22 +406,14 @@ export class BillingNotificationsProcessor {
     return vars
   }
 
-  private async deviceName(user: Types.ObjectId): Promise<string> {
-    const device = await this.deviceModel
-      .findOne({ user, enabled: true })
-      .sort({ createdAt: 1 })
-      .select('name brand model')
-      .lean()
-    const raw = device?.name || [device?.brand, device?.model].filter(Boolean).join(' ')
+  private async deviceName(user: string): Promise<string> {
+    const devices = await this.dataSource.query(
+      'SELECT name, brand, model FROM devices WHERE user_id = ? AND enabled = 1 ORDER BY created_at ASC LIMIT 1',
+      [String(user)],
+    )
+    const device = devices[0]
+    const raw =
+      device?.name || [device?.brand, device?.model].filter(Boolean).join(' ')
     return sanitizeUserText(raw) || 'your phone'
-  }
-
-  @OnQueueFailed()
-  onFailed(job: BillingNotificationJob, err: Error) {
-    console.error('billing notification email failed', {
-      notificationId: job?.data?.notificationId,
-      type: job?.data?.type,
-      error: err?.message,
-    })
   }
 }

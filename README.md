@@ -421,13 +421,13 @@ textbee ships new features and fixes every few weeks across the API, the dashboa
 
 ## Self-hosting
 
-textbee is fully self-hostable. You run the API, the web dashboard, MongoDB, and Redis. You create a Firebase project for push messages, and you build the Android app for your own domain. All messages and account data stay in your database.
+textbee is fully self-hostable. You run the API, the web dashboard, and MySQL. You create a Firebase project for push messages, and you build the Android app for your own domain. All messages and account data stay in your database.
 
 The complete guide, with every environment variable explained, is at [textbee.dev/docs/self-hosting](https://textbee.dev/docs/self-hosting?ref=gh-readme). The short version is below.
 
 ### What you need
 
-- A server with Docker, or with Node.js 24.15 or newer, `pnpm`, `pm2`, MongoDB, and Redis
+- A server with Docker, or with Node.js 24.15 or newer, `pnpm`, `pm2`, and MySQL
 - A domain with HTTPS. The phone and your code reach the API over the internet
 - A [Firebase](https://firebase.google.com) project with Cloud Messaging enabled: a service account key for the API and a `google-services.json` for the Android app
 - An SMTP account for verification emails and notices
@@ -446,12 +446,12 @@ Fill in both `.env` files. The ones that matter first:
 
 | File | Variable | Value |
 |---|---|---|
-| `api/.env` | `MONGO_URI`, `MONGO_ROOT_USER`, `MONGO_ROOT_PASS` | Change the default user and password. The example URI already points at the `textbee-db` container |
+| `api/.env` | `MYSQL_URL` | Set the connection string for your MySQL database |
 | `api/.env` | `JWT_SECRET` | A long random string |
 | `api/.env` | `FRONTEND_URL` | The public URL of your dashboard |
 | `api/.env` | `FIREBASE_*` | Fields from your Firebase service account JSON |
 | `api/.env` | `MAIL_*`, `ADMIN_EMAIL` | Your SMTP server |
-| `api/.env` | `USE_SMS_QUEUE` | `true` to run sends through the Redis queue. Scheduled messages need it |
+| `api/.env` | `USE_SMS_QUEUE` | `true` to run sends through the MySQL job queue. Scheduled messages need it |
 | `web/.env` | `NEXT_PUBLIC_API_BASE_URL` | Your API URL with `/api/v1` |
 | `web/.env` | `NEXTAUTH_SECRET`, `NEXTAUTH_URL` | A long random string and the public dashboard URL |
 
@@ -461,19 +461,9 @@ Then start everything:
 docker compose up -d
 ```
 
-This builds the API and web images from source and starts them with MongoDB, MySQL, Redis, and an optional Mongo Express admin UI. The dashboard listens on port 3000 and the API on port 3001. Stop with `docker compose down`.
+This builds the API and web images from source, runs the schema migrations once, and starts the services with MySQL. The dashboard listens on port 3000 and the API on port 3001. Stop with `docker compose down`.
 
-### MySQL transition status
-
-This fork is being adapted to use MySQL instead of MongoDB and Redis. The transition is in progress and is **not yet complete**:
-
-- The MySQL connection setup, TypeORM entities, and initial schema migrations are being added.
-- User account persistence and authentication flows have started moving to MySQL.
-- The first-run installer and initial administrator setup are still to come.
-- Other MongoDB-backed data and Redis queues/state still need to be migrated.
-- Firebase push notifications are intended to remain unchanged.
-
-No MongoDB data is copied or migrated. Until the remaining work is complete, the API still requires its existing MongoDB and Redis services in addition to the MySQL configuration. Configure `MYSQL_URL` in the hosting environment for the MySQL connection.
+No data import is performed on startup. A new installation creates its schema and default Free plan by running the API database migrations.
 
 ### Run without Docker
 
@@ -509,7 +499,7 @@ sms.example.com {
 }
 ```
 
-MongoDB can run on the same server or on [MongoDB Atlas](https://www.mongodb.com/cloud/atlas). Redis runs the send queue and background jobs; point `REDIS_URL` at it.
+The API persists application data and background jobs in MySQL.
 
 </details>
 
@@ -539,7 +529,7 @@ textbee has three parts: the API, the Android app, and the web dashboard. Your c
 How a message flows:
 
 1. **Your app sends a request** to the REST API, through the JavaScript or Python SDK, or from an AI agent over MCP. The API checks the API key and plan limits, stores the message as `pending`, and picks the device.
-2. **The API queues the send and pushes it to the phone** with Firebase Cloud Messaging. The queue runs on Redis and Bull. Bulk and scheduled sends wait there and are released in paced waves.
+2. **The API queues the send and pushes it to the phone** with Firebase Cloud Messaging. Jobs are stored in MySQL and processed by a per-minute worker. Bulk and scheduled sends are released in paced waves.
 3. **The Android app sends the SMS** over the carrier network from the SIM you chose and reports back each state change: `dispatched`, `sent`, `delivered`, or `failed`.
 4. **Incoming SMS go the other way.** The phone receives a message, the app uploads it to the API, and it appears in your message history.
 5. **Webhooks notify your server.** The API forwards received SMS and SMS status updates to your webhook endpoint. Every delivery is signed with HMAC-SHA256 so you can verify it came from textbee.
@@ -548,7 +538,7 @@ The web dashboard is a Next.js app that calls the same API your code does. It is
 
 | Directory | What it is | Stack |
 |---|---|---|
-| [`api/`](api) | REST API, device registration, send queue, webhooks, billing | NestJS, MongoDB, Redis (BullMQ), Firebase Cloud Messaging |
+| [`api/`](api) | REST API, device registration, send queue, webhooks, billing | NestJS, MySQL, Firebase Cloud Messaging |
 | [`web/`](web) | Dashboard: devices, API keys, messaging, history, webhooks | Next.js, React, Tailwind CSS |
 | [`android/`](android) | The gateway app: sends and receives SMS, reports status | Kotlin, Jetpack Compose, WorkManager |
 | [`docker-compose.yaml`](docker-compose.yaml) | One-command self-hosted stack | Docker |
@@ -615,8 +605,8 @@ Contributions are welcome: bug fixes, features, docs, and translations. Look for
 ### Run it locally
 
 ```bash
-# API (needs MongoDB; the Docker Compose file starts one)
-cd api && cp .env.example .env && pnpm install && pnpm start:dev
+# API (needs MySQL; migrations run before starting)
+cd api && cp .env.example .env && pnpm install && pnpm db:migrate && pnpm start:dev
 
 # Web dashboard
 cd web && cp .env.example .env && pnpm install && pnpm dev

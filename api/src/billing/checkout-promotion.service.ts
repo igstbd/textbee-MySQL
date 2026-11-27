@@ -1,12 +1,10 @@
 import { Injectable } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model } from 'mongoose'
+import { InjectRepository } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
 import { createPolar, type Polar } from '@polar-sh/sdk/2026-10'
-import {
-  BILLING_SETTINGS_KEY,
-  BillingSetting,
-  BillingSettingDocument,
-} from './schemas/billing-setting.schema'
+import { BillingSettingEntity } from './billing.entity'
+
+const BILLING_SETTINGS_KEY = 'default'
 
 export const PROMOTION_CACHE_MS = 60_000
 
@@ -168,8 +166,8 @@ export class CheckoutPromotionService {
   private cached?: { at: number; result: Promise<Resolved> }
 
   constructor(
-    @InjectModel(BillingSetting.name)
-    private billingSettingModel: Model<BillingSettingDocument>,
+    @InjectRepository(BillingSettingEntity)
+    private readonly billingSettingRepository: Repository<BillingSettingEntity>,
   ) {
     this.polarApi = createPolar({
       accessToken: process.env.POLAR_ACCESS_TOKEN ?? '',
@@ -207,11 +205,11 @@ export class CheckoutPromotionService {
 
   private async lookup(): Promise<Resolved> {
     const none: Resolved = { discount: null, activeFrom: null }
-    let setting: BillingSetting | null
+    let setting: BillingSettingEntity | null
     try {
-      setting = await this.billingSettingModel
-        .findOne({ key: BILLING_SETTINGS_KEY })
-        .lean<BillingSetting>()
+      setting = await this.billingSettingRepository.findOneBy({
+        key: BILLING_SETTINGS_KEY,
+      })
     } catch (error) {
       // Without the setting its start time is unknown, so nothing applies.
       console.error('failed to read billing settings', error?.message)

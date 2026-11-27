@@ -1,9 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common'
 import { Cron, CronExpression } from '@nestjs/schedule'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model, Types } from 'mongoose'
-import { Device, DeviceDocument } from '../schemas/device.schema'
-import { User, UserDocument } from '../../users/schemas/user.schema'
+import { InjectRepository } from '@nestjs/typeorm'
+import { In, Repository } from 'typeorm'
+import { DeviceEntity } from '../../database/entities/gateway.entity'
+import { UserEntity } from '../../database/entities/user.entity'
 import * as firebaseAdmin from 'firebase-admin'
 import { BatchResponse, Message } from 'firebase-admin/messaging'
 import { heartbeatAndroidConfig, pushData } from '../fcm-push-options'
@@ -27,7 +27,7 @@ export const BATCH_RETRY_DELAY_MS = 5_000
 // No new batch starts after this, so a run never overlaps the next hour
 export const RUN_BUDGET_MS = 50 * 60 * 1000
 
-type StaleDevice = { _id: Types.ObjectId; user?: Types.ObjectId; fcmToken?: string }
+type StaleDevice = { _id: string; user?: string; fcmToken?: string }
 
 type StaleCandidate = StaleDevice & {
   lastHeartbeat?: Date | null
@@ -92,8 +92,10 @@ export class HeartbeatCheckTask {
   private readonly logger = new Logger(HeartbeatCheckTask.name)
 
   constructor(
-    @InjectModel(Device.name) private deviceModel: Model<DeviceDocument>,
-    @InjectModel(User.name) private userModel: Model<UserDocument>,
+    @InjectRepository(DeviceEntity)
+    private readonly deviceRepository: Repository<DeviceEntity>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
   ) {}
 
   /**
@@ -212,34 +214,30 @@ export class HeartbeatCheckTask {
     summary.invalidated += await this.invalidateDeadTokens(toPush, response)
   }
 
-  private async findStaleDevices(ids?: Types.ObjectId[]): Promise<StaleDevice[]> {
+  private async findStaleDevices(ids?: string[]): Promise<StaleDevice[]> {
     const now = Date.now()
     // The shortest limit of any build; longer per-device limits narrow below
     const staleBefore = new Date(now - STALE_AFTER_MS)
-    const filter: Record<string, unknown> = {
-      heartbeatEnabled: true,
-      enabled: true,
-      $or: [{ lastHeartbeat: null }, { lastHeartbeat: { $lt: staleBefore } }],
-      fcmToken: { $exists: true, $nin: [null, ''] },
-      fcmTokenInvalidatedAt: { $exists: false },
-    }
-    if (ids) {
-      filter._id = { $in: ids }
-    }
-    // Stable order keeps a device in the same slot from one run to the next
-    const candidates = await this.deviceModel
-      .find(filter)
-      .sort({ _id: 1 })
-      .select({
-        _id: 1,
-        user: 1,
-        fcmToken: 1,
-        lastHeartbeat: 1,
-        appVersionCode: 1,
-        'appVersionInfo.versionCode': 1,
-        configOverrides: 1,
+    const query = this.deviceRepository
+      .createQueryBuilder('device')
+      .addSelect([
+        'device.fcmToken',
+        'device.configOverrides',
+        'device.fcmTokenInvalidatedAt',
+      ])
+      .where('device.heartbeatEnabled = :heartbeatEnabled', {
+        heartbeatEnabled: true,
       })
-      .lean<StaleCandidate[]>()
+      .andWhere('device.enabled = :enabled', { enabled: true })
+      .andWhere(
+        '(device.lastHeartbeat IS NULL OR device.lastHeartbeat < :staleBefore)',
+        { staleBefore },
+      )
+      .andWhere("device.fcmToken IS NOT NULL AND device.fcmToken <> ''")
+      .andWhere('device.fcmTokenInvalidatedAt IS NULL')
+      .orderBy('device._id', 'ASC')
+    if (ids) query.andWhere('device._id IN (:...ids)', { ids })
+    const candidates = await query.getMany()
     return candidates
       .filter(
         (d) =>
@@ -252,10 +250,14 @@ export class HeartbeatCheckTask {
     if (devices.length === 0) {
       return devices
     }
-    const userIds = devices.flatMap((d) => (d.user ? [d.user] : []))
-    const existing = await this.userModel.distinct('_id', { _id: { $in: userIds } })
-    const existingIds = new Set(existing.map((id) => id.toString()))
-    return devices.filter((d) => d.user && existingIds.has(d.user.toString()))
+    const userIds = [...new Set(devices.flatMap((d) => (d.user ? [d.user] : [])))]
+    if (userIds.length === 0) return []
+    const existing = await this.userRepository.find({
+      select: { _id: true },
+      where: { _id: In(userIds) },
+    })
+    const existingIds = new Set(existing.map((user) => user._id))
+    return devices.filter((d) => d.user && existingIds.has(d.user))
   }
 
   /** One push call for the batch, retried once on a fresh connection. Null when both fail. */
@@ -289,7 +291,7 @@ export class HeartbeatCheckTask {
     devices: StaleDevice[],
     response: BatchResponse,
   ): Promise<number> {
-    const invalidations: Array<{ deviceId: Types.ObjectId; reason: string }> = []
+    const invalidations: Array<{ deviceId: string; reason: string }> = []
 
     response.responses.forEach((result, index) => {
       if (result.success) return
@@ -309,15 +311,13 @@ export class HeartbeatCheckTask {
     if (invalidations.length === 0) return 0
 
     const invalidatedAt = new Date()
-    await this.deviceModel.bulkWrite(
-      invalidations.map(({ deviceId, reason }) => ({
-        updateOne: {
-          filter: { _id: deviceId },
-          update: {
-            $set: { fcmTokenInvalidatedAt: invalidatedAt, fcmTokenInvalidReason: reason },
-          },
-        },
-      })),
+    await Promise.all(
+      invalidations.map(({ deviceId, reason }) =>
+        this.deviceRepository.update(deviceId, {
+          fcmTokenInvalidatedAt: invalidatedAt,
+          fcmTokenInvalidReason: reason,
+        }),
+      ),
     )
     this.logger.warn(
       `Marked ${invalidations.length} device(s) as FCM-token-invalid; heartbeat retries paused until token update`,

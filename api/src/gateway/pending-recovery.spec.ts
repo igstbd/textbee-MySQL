@@ -1,4 +1,3 @@
-import { Types } from 'mongoose'
 import {
   MAX_DISPATCH_ATTEMPTS,
   pendingRecoveryFilter,
@@ -7,13 +6,13 @@ import {
 
 describe('pending recovery filter', () => {
   const now = new Date('2026-09-20T12:00:00Z')
-  const deviceId = new Types.ObjectId().toHexString()
+  const deviceId = '000000000000000000000001'
   const filter = pendingRecoveryFilter(deviceId, now) as any
 
   it('only looks at outbound messages that are still waiting', () => {
     expect(filter.type).toBe('SENT')
     expect(filter.status).toEqual({ $in: ['pending', 'dispatched', 'unknown'] })
-    expect(filter.device).toEqual(new Types.ObjectId(deviceId))
+    expect(filter.device).toBe(deviceId)
   })
 
   it('skips messages queued for a build that does not remember what it sent', () => {
@@ -85,13 +84,13 @@ describe('pending recovery filter', () => {
 
 describe('recovery payload', () => {
   it('matches the push payload shape', () => {
-    const id = new Types.ObjectId()
-    const batch = new Types.ObjectId()
+    const id = '000000000000000000000002'
+    const batch = '000000000000000000000003'
     expect(
       toRecoveryPayload({ _id: id, smsBatch: batch, message: 'hi', recipient: '+15550100', simSubscriptionId: 2 }),
     ).toEqual({
-      smsId: id.toHexString(),
-      smsBatchId: batch.toHexString(),
+      smsId: id,
+      smsBatchId: batch,
       message: 'hi',
       recipients: ['+15550100'],
       simSubscriptionId: 2,
@@ -100,7 +99,7 @@ describe('recovery payload', () => {
 
   it('rebuilds a slot request with the subscription id mapped when it was queued', () => {
     const payload = toRecoveryPayload({
-      _id: new Types.ObjectId(),
+      _id: '000000000000000000000004',
       message: 'hi',
       recipient: '+15550100',
       simSlotIndex: 1,
@@ -119,7 +118,7 @@ describe('recovery payload', () => {
 
   it('sends only the slot when nothing was mapped', () => {
     const payload = toRecoveryPayload({
-      _id: new Types.ObjectId(),
+      _id: '000000000000000000000005',
       message: 'hi',
       recipient: '+15550100',
       simSlotIndex: 0,
@@ -130,7 +129,7 @@ describe('recovery payload', () => {
   })
 
   it('keeps an id-only message exactly as before', () => {
-    const id = new Types.ObjectId()
+    const id = '000000000000000000000006'
     const payload = toRecoveryPayload({
       _id: id,
       message: 'hi',
@@ -140,7 +139,7 @@ describe('recovery payload', () => {
     })
     expect(JSON.stringify(payload)).toBe(
       JSON.stringify({
-        smsId: id.toHexString(),
+        smsId: id,
         message: 'hi',
         recipients: ['+15550100'],
         simSubscriptionId: 0,
@@ -149,7 +148,7 @@ describe('recovery payload', () => {
   })
 
   it('omits the SIM when the message has none', () => {
-    const payload = toRecoveryPayload({ _id: new Types.ObjectId(), message: 'hi', recipient: '+15550100' })
+    const payload = toRecoveryPayload({ _id: '000000000000000000000007', message: 'hi', recipient: '+15550100' })
     expect(payload).not.toHaveProperty('simSubscriptionId')
     expect(payload.smsBatchId).toBeUndefined()
   })

@@ -1,8 +1,8 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { Injectable, Logger } from '@nestjs/common'
-import { InjectModel } from '@nestjs/mongoose'
-import { Model } from 'mongoose'
+import { InjectRepository } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
 import {
   MissingVariableError,
   placeholders,
@@ -10,10 +10,7 @@ import {
   renderDocument,
   TemplateVars,
 } from './email-render'
-import {
-  EmailTemplate,
-  EmailTemplateDocument,
-} from './schemas/email-template.schema'
+import { EmailTemplateEntity } from '../database/entities/mail.entity'
 
 export interface DefaultEmailTemplate {
   key: string
@@ -50,7 +47,7 @@ export interface ResolvedEmail {
 }
 
 type Override = Pick<
-  EmailTemplate,
+  EmailTemplateEntity,
   | 'key'
   | 'subject'
   | 'preheader'
@@ -83,7 +80,9 @@ const hasCopy = (row?: Override) =>
 
 const hasBaseCopy = (row?: Override) =>
   !!row &&
-  [row.baseSubject, row.basePreheader, row.baseBody].every((f) => typeof f === 'string')
+  [row.baseSubject, row.basePreheader, row.baseBody].every(
+    (f) => typeof f === 'string',
+  )
 
 /** Placeholders an edited template may use. */
 export const allowedPlaceholders = (
@@ -95,7 +94,8 @@ export const allowedPlaceholders = (
     'year',
     'unsubscribeUrl',
   ])
-  if (text.includes('{{usageBar}}')) USAGE_BAR_VARS.forEach((v) => allowed.add(v))
+  if (text.includes('{{usageBar}}'))
+    USAGE_BAR_VARS.forEach((v) => allowed.add(v))
   return allowed
 }
 
@@ -109,8 +109,8 @@ export class EmailTemplatesService {
   private readonly baseMissingLogged = new Set<string>()
 
   constructor(
-    @InjectModel(EmailTemplate.name)
-    private readonly emailTemplateModel: Model<EmailTemplateDocument>,
+    @InjectRepository(EmailTemplateEntity)
+    private readonly emailTemplateRepository: Repository<EmailTemplateEntity>,
   ) {}
 
   getDefault(key: string): DefaultEmailTemplate | undefined {
@@ -126,25 +126,27 @@ export class EmailTemplatesService {
       return this.cache.rows
     }
     try {
-      const rows = (await this.emailTemplateModel
-        .find(
-          {},
-          {
-            key: 1,
-            subject: 1,
-            preheader: 1,
-            body: 1,
-            baseSubject: 1,
-            basePreheader: 1,
-            baseBody: 1,
-            enabled: 1,
-            version: 1,
-          },
-        )
-        .lean()) as Override[]
-      this.cache = { at: Date.now(), rows: new Map(rows.map((r) => [r.key, r])) }
+      const rows = (await this.emailTemplateRepository.find({
+        select: {
+          key: true,
+          subject: true,
+          preheader: true,
+          body: true,
+          baseSubject: true,
+          basePreheader: true,
+          baseBody: true,
+          enabled: true,
+          version: true,
+        },
+      })) as Override[]
+      this.cache = {
+        at: Date.now(),
+        rows: new Map(rows.map((r) => [r.key, r])),
+      }
     } catch (e) {
-      this.logger.error(`Failed to load email template overrides: ${e?.message}`)
+      this.logger.error(
+        `Failed to load email template overrides: ${e?.message}`,
+      )
       // Keep serving the last good copy, or the defaults, until the next try.
       this.cache = { at: Date.now(), rows: this.cache?.rows ?? new Map() }
     }
@@ -152,7 +154,9 @@ export class EmailTemplatesService {
   }
 
   private overrideFailed(key: string, reason: string) {
-    this.logger.warn(`email_template_override_failed key=${key} reason=${reason}`)
+    this.logger.warn(
+      `email_template_override_failed key=${key} reason=${reason}`,
+    )
   }
 
   /**
@@ -165,7 +169,8 @@ export class EmailTemplatesService {
 
     const rows = await this.overrides()
     const row = rows.get(key)
-    let enabled = typeof row?.enabled === 'boolean' ? row.enabled : template.enabled
+    let enabled =
+      typeof row?.enabled === 'boolean' ? row.enabled : template.enabled
     if (!enabled && ALWAYS_ENABLED.has(key)) {
       this.logger.warn(`email_template_disable_ignored key=${key}`)
       enabled = true
@@ -173,7 +178,9 @@ export class EmailTemplatesService {
     if (!enabled) return { template, enabled, version: 0 }
 
     const footerKey = `footer_${template.footer}`
-    const defaultFooter = EMAIL_DEFAULTS.footers.find((f) => f.key === footerKey)
+    const defaultFooter = EMAIL_DEFAULTS.footers.find(
+      (f) => f.key === footerKey,
+    )
     if (!defaultFooter) throw new Error(`Unknown email footer: ${footerKey}`)
 
     const bundled: Copy = {
@@ -217,7 +224,11 @@ export class EmailTemplatesService {
         continue
       }
       try {
-        const document = renderDocument({ ...copy, shell: template.shell }, footer, vars)
+        const document = renderDocument(
+          { ...copy, shell: template.shell },
+          footer,
+          vars,
+        )
         return { template, enabled, version, document }
       } catch (e) {
         if (!(e instanceof MissingVariableError)) throw e
@@ -238,7 +249,8 @@ export class EmailTemplatesService {
 
   private validFooter(footerKey: string, body: string): boolean {
     const bad = outside(body, new Set(['year', 'unsubscribeUrl']))
-    if (bad.length) this.overrideFailed(footerKey, `placeholder ${bad.join(',')}`)
+    if (bad.length)
+      this.overrideFailed(footerKey, `placeholder ${bad.join(',')}`)
     return !bad.length
   }
 }

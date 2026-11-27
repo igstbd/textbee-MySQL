@@ -5,37 +5,24 @@ import { sanitizeAttribution } from '../users/attribution'
 import { AnalyticsService } from '../analytics/analytics.service'
 import { JwtService } from '@nestjs/jwt'
 import * as bcrypt from 'bcryptjs'
-import { createHash, randomInt, randomUUID } from 'crypto'
-import { InjectModel } from '@nestjs/mongoose'
-import { ApiKey, ApiKeyDocument } from './schemas/api-key.schema'
-import {
-  ApiKeyTombstone,
-  ApiKeyTombstoneDocument,
-} from './schemas/api-key-tombstone.schema'
-import { Model, Types } from 'mongoose'
+import { createHash, randomBytes, randomInt, randomUUID } from 'crypto'
+import { InjectRepository } from '@nestjs/typeorm'
+import { MoreThan, Repository } from 'typeorm'
+import { ApiKeyEntity } from '../database/entities/api-key.entity'
+import { ApiKeyTombstoneEntity } from '../database/entities/api-key-tombstone.entity'
+import { PasswordResetEntity } from '../database/entities/password-reset.entity'
+import { EmailVerificationEntity } from '../database/entities/email-verification.entity'
+import { EmailHistoryEntity } from '../database/entities/email-history.entity'
 import { UserEntity } from '../database/entities/user.entity'
-import { Device, DeviceDocument } from '../gateway/schemas/device.schema'
+import { DeviceEntity } from '../database/entities/gateway.entity'
 import { API_KEY_DEVICE_WINDOW_MS } from '../gateway/api-key-usage'
 import axios from 'axios'
-import {
-  PasswordReset,
-  PasswordResetDocument,
-} from './schemas/password-reset.schema'
 import { MailService } from '../mail/mail.service'
 import { TurnstileService } from '../common/turnstile.service'
-import { escapeRegExp } from '../common/escape-regexp'
 import { pickLocation } from '../common/client-address'
 import { RequestContext } from '../common/request-context'
 import { RequestResetPasswordInputDTO, ResetPasswordInputDTO } from './auth.dto'
 import { AccessFootprintService } from './access-footprint.service'
-import {
-  EmailVerification,
-  EmailVerificationDocument,
-} from './schemas/email-verification.schema'
-import {
-  EmailHistory,
-  EmailHistoryDocument,
-} from './schemas/email-history.schema'
 import { TemplatedResult } from '../mail/mail.service'
 
 // Failed OTP submissions allowed against a single password reset record.
@@ -46,6 +33,7 @@ const MAX_VERIFICATION_EMAILS_PER_ADDRESS = 5
 const MAX_VERIFICATION_EMAILS_PER_USER = 8
 
 export const API_KEY_PREFIX = 'txb_'
+type IdLike = string | { toString(): string }
 const API_KEY_BODY_LENGTH = 32
 const API_KEY_BODY_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
@@ -60,8 +48,13 @@ export function canUseLegacyKeyLookup(apiKeyString: string): boolean {
 }
 
 // For register and login, which hold the hash in memory before responding.
-export const withoutPassword = (user: UserEntity) => {
-  const { password, ...safe } = user
+export const withoutPassword = <T extends { password?: string }>(user: T) => {
+  const source =
+    'toObject' in user && typeof user.toObject === 'function'
+      ? user.toObject()
+      : user
+  const safe = { ...source }
+  delete safe.password
   return safe
 }
 
@@ -80,20 +73,22 @@ export class AuthService {
     private usersService: UsersService,
     private readonly userRollup: UserRollupService,
     private jwtService: JwtService,
-    @InjectModel(ApiKey.name) private apiKeyModel: Model<ApiKeyDocument>,
-    @InjectModel(ApiKeyTombstone.name)
-    private apiKeyTombstoneModel: Model<ApiKeyTombstoneDocument>,
-    @InjectModel(PasswordReset.name)
-    private passwordResetModel: Model<PasswordResetDocument>,
+    @InjectRepository(ApiKeyEntity)
+    private apiKeyRepository: Repository<ApiKeyEntity>,
+    @InjectRepository(ApiKeyTombstoneEntity)
+    private apiKeyTombstoneRepository: Repository<ApiKeyTombstoneEntity>,
+    @InjectRepository(PasswordResetEntity)
+    private passwordResetRepository: Repository<PasswordResetEntity>,
     private accessFootprintService: AccessFootprintService,
-    @InjectModel(EmailVerification.name)
-    private emailVerificationModel: Model<EmailVerificationDocument>,
+    @InjectRepository(EmailVerificationEntity)
+    private emailVerificationRepository: Repository<EmailVerificationEntity>,
     private readonly mailService: MailService,
     private readonly turnstileService: TurnstileService,
     private readonly analyticsService: AnalyticsService,
-    @InjectModel(EmailHistory.name)
-    private emailHistoryModel: Model<EmailHistoryDocument>,
-    @InjectModel(Device.name) private deviceModel: Model<DeviceDocument>,
+    @InjectRepository(EmailHistoryEntity)
+    private emailHistoryRepository: Repository<EmailHistoryEntity>,
+    @InjectRepository(DeviceEntity)
+    private deviceRepository: Repository<DeviceEntity>,
   ) {}
 
   async login(userData: any, requestContext?: RequestContext) {
@@ -299,14 +294,24 @@ export class AuthService {
 
         if (clearCredentials) {
           await Promise.all([
-            this.passwordResetModel.updateMany(
-              { user: user._id, expiresAt: { $gt: now } },
-              { $set: { expiresAt: now } },
-            ),
-            this.emailVerificationModel.updateMany(
-              { user: user._id, expiresAt: { $gt: now } },
-              { $set: { expiresAt: now } },
-            ),
+            this.passwordResetRepository
+              .createQueryBuilder()
+              .update()
+              .set({ expiresAt: now })
+              .where('user = :user AND expiresAt > :now', {
+                user: user._id,
+                now,
+              })
+              .execute(),
+            this.emailVerificationRepository
+              .createQueryBuilder()
+              .update()
+              .set({ expiresAt: now })
+              .where('user = :user AND expiresAt > :now', {
+                user: user._id,
+                now,
+              })
+              .execute(),
           ])
         }
 
@@ -339,7 +344,10 @@ export class AuthService {
     await this.turnstileService.verify(userData.turnstileToken)
 
     if (typeof userData.email !== 'string') {
-      throw new HttpException({ error: 'Invalid email' }, HttpStatus.BAD_REQUEST)
+      throw new HttpException(
+        { error: 'Invalid email' },
+        HttpStatus.BAD_REQUEST,
+      )
     }
     const email = userData.email.trim()
 
@@ -412,10 +420,13 @@ export class AuthService {
 
     // Check if user has requested password reset more than 5 times in the last 24 hours
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
-    const resetCount = await this.passwordResetModel.countDocuments({
-      user: user._id,
-      createdAt: { $gte: twentyFourHoursAgo },
-    })
+    const resetCount = await this.passwordResetRepository
+      .createQueryBuilder('reset')
+      .where('reset.user = :user', { user: user._id })
+      .andWhere('reset.createdAt >= :createdAfter', {
+        createdAfter: twentyFourHoursAgo,
+      })
+      .getCount()
 
     if (resetCount >= 5) {
       throw new HttpException(
@@ -428,13 +439,14 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + 20 * 60 * 1000)
 
     const hashedOtp = await bcrypt.hash(otp, 10)
-    const passwordReset = new this.passwordResetModel({
+    const passwordReset = this.passwordResetRepository.create({
+      _id: randomBytes(12).toString('hex'),
       user: user._id,
       email: user.email,
       otp: hashedOtp,
       expiresAt,
     })
-    await passwordReset.save()
+    await this.passwordResetRepository.save(passwordReset)
 
     const resetUrl = `${process.env.FRONTEND_URL || 'https://textbee.dev'}/reset-password?email=${encodeURIComponent(user.email)}&otp=${otp}`
 
@@ -465,15 +477,10 @@ export class AuthService {
     if (!user) {
       throw invalidOtp
     }
-    const latestReset =
-      await this.passwordResetModel.findOne<PasswordResetDocument>(
-        {
-          user: user._id,
-          expiresAt: { $gt: new Date() },
-        },
-        null,
-        { sort: { createdAt: -1 } },
-      )
+    const latestReset = await this.passwordResetRepository.findOne({
+      where: { user: user._id, expiresAt: MoreThan(new Date()) },
+      order: { createdAt: 'DESC' },
+    })
 
     if (!latestReset) {
       throw new HttpException({ error: 'Invalid OTP' }, HttpStatus.BAD_REQUEST)
@@ -482,10 +489,13 @@ export class AuthService {
     // Older rows carry no address: they hold only if the email has not changed since.
     const isStale = latestReset.email
       ? latestReset.email !== user.email
-      : !!(await this.emailHistoryModel.exists({
-          user: user._id,
-          changedAt: { $gt: latestReset.createdAt ?? new Date(0) },
-        }))
+      : await this.emailHistoryRepository
+          .createQueryBuilder('history')
+          .where('history.user = :user', { user: user._id })
+          .andWhere('history.changedAt > :createdAt', {
+            createdAt: latestReset.createdAt ?? new Date(0),
+          })
+          .getExists()
     if (isStale) {
       throw invalidOtp
     }
@@ -493,19 +503,20 @@ export class AuthService {
     // Claim an attempt atomically so concurrent guesses cannot all read the
     // same count and slip past the cap. A null result means the record is
     // already locked out and a fresh reset request is required.
-    const passwordReset = await this.passwordResetModel.findOneAndUpdate(
-      {
-        _id: latestReset._id,
-        expiresAt: { $gt: new Date() },
-        // Records predating this counter have no attempts field at all.
-        $or: [
-          { attempts: { $lt: MAX_PASSWORD_RESET_ATTEMPTS } },
-          { attempts: { $exists: false } },
-        ],
-      },
-      { $inc: { attempts: 1 } },
-      { returnDocument: 'after' },
-    )
+    const claimed = await this.passwordResetRepository
+      .createQueryBuilder()
+      .update()
+      .set({ attempts: () => 'attempts + 1' })
+      .where('_id = :id', { id: latestReset._id })
+      .andWhere('expiresAt > :now', { now: new Date() })
+      .andWhere('attempts < :maxAttempts', {
+        maxAttempts: MAX_PASSWORD_RESET_ATTEMPTS,
+      })
+      .execute()
+    const passwordReset =
+      claimed.affected === 1
+        ? await this.passwordResetRepository.findOneBy({ _id: latestReset._id })
+        : null
 
     if (!passwordReset || !(await bcrypt.compare(otp, passwordReset.otp))) {
       throw new HttpException({ error: 'Invalid OTP' }, HttpStatus.BAD_REQUEST)
@@ -516,7 +527,7 @@ export class AuthService {
     await this.usersService.save(user)
 
     passwordReset.expiresAt = new Date(Date.now())
-    await passwordReset.save()
+    await this.passwordResetRepository.save(passwordReset)
 
     this.mailService
       .sendTemplated({ key: 'T3', userId: user._id, to: user.email })
@@ -569,20 +580,39 @@ export class AuthService {
 
   /** Mails a T1 link bound to `email`, within the per-address and per-user limits. */
   async sendVerificationLink(
-    user: { _id?: Types.ObjectId | string; email: string },
+    user: { _id?: string; email: string },
     email: string,
   ): Promise<TemplatedResult> {
-    const recent = {
-      user: user._id,
-      createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
-      source: { $ne: 'reminder' },
-    }
+    const createdAfter = new Date(Date.now() - 24 * 60 * 60 * 1000)
     const [forAddress, forUser] = await Promise.all([
-      this.emailVerificationModel.countDocuments({
-        ...recent,
-        email: email === user.email ? { $in: [email, null] } : email,
-      }),
-      this.emailVerificationModel.countDocuments(recent),
+      this.emailVerificationRepository
+        .createQueryBuilder('verification')
+        .where('verification.user = :user', { user: user._id })
+        .andWhere('verification.createdAt >= :createdAfter', { createdAfter })
+        .andWhere(
+          '(verification.source IS NULL OR verification.source <> :reminder)',
+          {
+            reminder: 'reminder',
+          },
+        )
+        .andWhere(
+          email === user.email
+            ? '(verification.email = :email OR verification.email IS NULL)'
+            : 'verification.email = :email',
+          { email },
+        )
+        .getCount(),
+      this.emailVerificationRepository
+        .createQueryBuilder('verification')
+        .where('verification.user = :user', { user: user._id })
+        .andWhere('verification.createdAt >= :createdAfter', { createdAfter })
+        .andWhere(
+          '(verification.source IS NULL OR verification.source <> :reminder)',
+          {
+            reminder: 'reminder',
+          },
+        )
+        .getCount(),
     ])
 
     if (
@@ -611,7 +641,7 @@ export class AuthService {
 
   /** Stores a new hashed verification code for `email` and returns its link. */
   async mintEmailVerificationLink(
-    user: { _id?: Types.ObjectId | string },
+    user: { _id?: string },
     email: string,
     {
       lifetimeMs = 20 * 60 * 1000,
@@ -621,13 +651,16 @@ export class AuthService {
     const verificationCode = randomUUID()
     const hashedVerificationCode = await bcrypt.hash(verificationCode, 10)
 
-    await new this.emailVerificationModel({
-      user: user._id,
-      email,
-      verificationCode: hashedVerificationCode,
-      expiresAt: new Date(Date.now() + lifetimeMs),
-      ...(source && { source }),
-    }).save()
+    await this.emailVerificationRepository.save(
+      this.emailVerificationRepository.create({
+        _id: randomBytes(12).toString('hex'),
+        user: user._id,
+        email,
+        verificationCode: hashedVerificationCode,
+        expiresAt: new Date(Date.now() + lifetimeMs),
+        ...(source && { source }),
+      }),
+    )
 
     return `${process.env.FRONTEND_URL || 'https://textbee.dev'}/verify-email?userId=${user._id}&verificationCode=${verificationCode}`
   }
@@ -637,12 +670,10 @@ export class AuthService {
     if (!user) {
       throw new HttpException({ error: 'User not found' }, HttpStatus.NOT_FOUND)
     }
-    const emailVerification = await this.emailVerificationModel
-      .findOne({
-        user: user._id,
-        expiresAt: { $gt: new Date() },
-      })
-      .sort({ createdAt: -1 })
+    const emailVerification = await this.emailVerificationRepository.findOne({
+      where: { user: user._id, expiresAt: MoreThan(new Date()) },
+      order: { createdAt: 'DESC' },
+    })
     if (
       !emailVerification ||
       !bcrypt.compareSync(verificationCode, emailVerification.verificationCode)
@@ -658,7 +689,9 @@ export class AuthService {
     }
 
     const staleLink = new HttpException(
-      { error: 'This link is for a previous email address. Request a new link.' },
+      {
+        error: 'This link is for a previous email address. Request a new link.',
+      },
       HttpStatus.BAD_REQUEST,
     )
 
@@ -666,10 +699,13 @@ export class AuthService {
     const linkEmail = emailVerification.email ?? user.email
     const isStale = emailVerification.email
       ? emailVerification.email !== user.email
-      : !!(await this.emailHistoryModel.exists({
-          user: user._id,
-          changedAt: { $gt: emailVerification.createdAt ?? new Date(0) },
-        }))
+      : await this.emailHistoryRepository
+          .createQueryBuilder('history')
+          .where('history.user = :user', { user: user._id })
+          .andWhere('history.changedAt > :createdAt', {
+            createdAt: emailVerification.createdAt ?? new Date(0),
+          })
+          .getExists()
     if (isStale) {
       throw staleLink
     }
@@ -702,14 +738,15 @@ export class AuthService {
     const apiKey = this.generateApiKeyString()
     const hashedApiKey = await bcrypt.hash(apiKey, 10)
 
-    const newApiKey = new this.apiKeyModel({
+    const newApiKey = this.apiKeyRepository.create({
+      _id: randomBytes(12).toString('hex'),
       apiKey: apiKey.substr(0, 17) + '*'.repeat(18),
       hashedApiKey,
       hashedApiKeySha256: this.sha256(apiKey),
-      user: currentUser._id,
+      user: String(currentUser._id),
     })
 
-    await newApiKey.save()
+    await this.apiKeyRepository.save(newApiKey)
 
     // Activation milestone. Fire and forget: a reporting write must not fail
     // the call that just handed the caller a key they cannot see again.
@@ -728,13 +765,17 @@ export class AuthService {
    * migration fall back to bcrypt once, then backfill themselves. The
    * fallback runs only for a key that starts like a stored legacy key.
    */
-  async verifyApiKey(apiKeyString: string): Promise<ApiKeyDocument | null> {
+  async verifyApiKey(apiKeyString: string): Promise<ApiKeyEntity | null> {
     if (!apiKeyString || typeof apiKeyString !== 'string') {
       return null
     }
 
     const hashedApiKeySha256 = this.sha256(apiKeyString)
-    const byHash = await this.apiKeyModel.findOne({ hashedApiKeySha256 })
+    const byHash = await this.apiKeyRepository
+      .createQueryBuilder('key')
+      .addSelect('key.hashedApiKeySha256')
+      .where('key.hashedApiKeySha256 = :hash', { hash: hashedApiKeySha256 })
+      .getOne()
     if (byHash) {
       // A hash match identifies the key outright, so a revoked hit is final.
       return byHash.revokedAt ? null : byHash
@@ -754,9 +795,8 @@ export class AuthService {
       return null
     }
 
-    this.apiKeyModel
-      .updateOne({ _id: legacyApiKey._id }, { $set: { hashedApiKeySha256 } })
-      .exec()
+    this.apiKeyRepository
+      .update({ _id: legacyApiKey._id }, { hashedApiKeySha256 })
       .catch((e) => {
         console.log('Failed to backfill api key sha256 hash')
         console.log(e)
@@ -765,10 +805,7 @@ export class AuthService {
     return legacyApiKey
   }
 
-  async getUserApiKeys(
-    currentUser: { _id?: Types.ObjectId | string },
-    statusParam?: string,
-  ) {
+  async getUserApiKeys(currentUser: { _id?: IdLike }, statusParam?: string) {
     const normalized =
       statusParam === undefined || statusParam === '' ? 'active' : statusParam
     if (!['active', 'revoked', 'all'].includes(normalized)) {
@@ -779,30 +816,18 @@ export class AuthService {
     }
     const status = normalized as 'active' | 'revoked' | 'all'
 
-    const base = { user: currentUser._id }
-    let filter: Record<string, unknown> = { ...base }
-
-    if (status === 'active') {
-      filter = {
-        ...base,
-        $or: [{ revokedAt: { $exists: false } }, { revokedAt: null }],
-      }
-    } else if (status === 'revoked') {
-      filter = {
-        ...base,
-        revokedAt: { $exists: true, $ne: null },
-      }
-    }
-
-    // Never ship credential digests to the client.
-    return this.apiKeyModel.find(filter, '-hashedApiKey -hashedApiKeySha256', {
-      sort: { createdAt: -1 },
-    })
+    const query = this.apiKeyRepository
+      .createQueryBuilder('key')
+      .where('key.user = :user', { user: currentUser._id })
+      .orderBy('key.createdAt', 'DESC')
+    if (status === 'active') query.andWhere('key.revokedAt IS NULL')
+    if (status === 'revoked') query.andWhere('key.revokedAt IS NOT NULL')
+    return query.getMany()
   }
 
   // Each active key also lists the devices that use it and reported in the last 7 days
   async getUserApiKeysWithDevices(
-    currentUser: { _id?: Types.ObjectId | string },
+    currentUser: { _id?: IdLike },
     statusParam?: string,
   ) {
     const apiKeys = await this.getUserApiKeys(currentUser, statusParam)
@@ -811,25 +836,29 @@ export class AuthService {
       .map((apiKey) => apiKey._id)
     if (activeKeyIds.length === 0) return apiKeys
 
-    const devices = await this.deviceModel
-      .find(
-        {
-          user: currentUser._id,
-          apiKey: { $in: activeKeyIds },
-          lastHeartbeat: {
-            $gte: new Date(Date.now() - API_KEY_DEVICE_WINDOW_MS),
-          },
-        },
-        '_id name brand model lastHeartbeat apiKey',
-        { sort: { lastHeartbeat: -1 } },
-      )
-      .lean()
+    const devices = await this.deviceRepository
+      .createQueryBuilder('device')
+      .select([
+        'device._id',
+        'device.name',
+        'device.brand',
+        'device.model',
+        'device.lastHeartbeat',
+      ])
+      .addSelect('device.apiKey')
+      .where('device.user = :user', { user: String(currentUser._id) })
+      .andWhere('device.apiKey IN (:...ids)', { ids: activeKeyIds })
+      .andWhere('device.lastHeartbeat >= :recent', {
+        recent: new Date(Date.now() - API_KEY_DEVICE_WINDOW_MS),
+      })
+      .orderBy('device.lastHeartbeat', 'DESC')
+      .getMany()
 
     return apiKeys.map((apiKey) =>
       apiKey.revokedAt
         ? apiKey
         : {
-            ...apiKey.toJSON(),
+            ...apiKey,
             devices: devices
               .filter((device) => String(device.apiKey) === String(apiKey._id))
               .map((device) => ({
@@ -845,58 +874,61 @@ export class AuthService {
 
   /** The ids among apiKeyIds that are keys of this user and not revoked. */
   async findActiveApiKeyIds(
-    userId: Types.ObjectId | string,
-    apiKeyIds: Array<Types.ObjectId | string>,
+    userId: IdLike,
+    apiKeyIds: IdLike[],
   ): Promise<Set<string>> {
-    const active = await this.apiKeyModel
-      .find(
-        {
-          _id: { $in: apiKeyIds },
-          user: userId,
-          $or: [{ revokedAt: { $exists: false } }, { revokedAt: null }],
-        },
-        '_id',
-      )
-      .lean()
-    return new Set(active.map((apiKey) => String(apiKey._id)))
+    if (!apiKeyIds.length) return new Set()
+    const active = await this.apiKeyRepository
+      .createQueryBuilder('key')
+      .select('key._id')
+      .where('key._id IN (:...ids)', { ids: apiKeyIds.map(String) })
+      .andWhere('key.user = :user', { user: String(userId) })
+      .andWhere('key.revokedAt IS NULL')
+      .getMany()
+    return new Set(active.map((apiKey) => apiKey._id))
   }
 
   async findApiKey(params) {
-    return this.apiKeyModel.findOne(params)
+    return this.apiKeyRepository.findOneBy(params)
   }
 
   /** Prefer exact masked match (see generateApiKey); fall back to legacy prefix regex. */
   async findActiveApiKeyByClientKey(apiKeyString: string) {
-    const revokedClause = {
-      $or: [{ revokedAt: null }, { revokedAt: { $exists: false } }],
-    }
     const prefix = apiKeyString.substring(0, 17)
     const masked = `${prefix}${'*'.repeat(18)}`
-    const byMasked = await this.apiKeyModel.findOne({
-      apiKey: masked,
-      ...revokedClause,
-    })
+    const byMasked = await this.apiKeyRepository
+      .createQueryBuilder('key')
+      .addSelect('key.hashedApiKey')
+      .where('key.apiKey = :apiKey', { apiKey: masked })
+      .andWhere('key.revokedAt IS NULL')
+      .getOne()
     if (byMasked) {
       return byMasked
     }
-    const regex = new RegExp(`^${escapeRegExp(prefix)}`, 'g')
-    return this.apiKeyModel.findOne({
-      apiKey: { $regex: regex },
-      ...revokedClause,
-    })
+    return this.apiKeyRepository
+      .createQueryBuilder('key')
+      .addSelect('key.hashedApiKey')
+      .where('key.apiKey LIKE :prefix', { prefix: `${prefix}%` })
+      .andWhere('key.revokedAt IS NULL')
+      .getOne()
   }
 
   async findApiKeyById(apiKeyId: string) {
-    return this.apiKeyModel.findById(apiKeyId)
+    if (!/^[a-f\d]{24}$/i.test(apiKeyId)) return null
+    return this.apiKeyRepository.findOneBy({ _id: apiKeyId.toLowerCase() })
   }
 
   async deleteApiKey(apiKeyId: string) {
     // Cast first: the id comes from the route, so it reaches the query as an
     // ObjectId or not at all.
-    const id = Types.ObjectId.isValid(apiKeyId)
-      ? new Types.ObjectId(apiKeyId)
+    const id = /^[a-f\d]{24}$/i.test(apiKeyId) ? apiKeyId.toLowerCase() : null
+    const apiKey = id
+      ? await this.apiKeyRepository
+          .createQueryBuilder('key')
+          .addSelect(['key.hashedApiKey', 'key.hashedApiKeySha256'])
+          .where('key._id = :id', { id })
+          .getOne()
       : null
-    const apiKey = id ? await this.apiKeyModel.findOne({ _id: id }).lean() : null
     if (!apiKey) {
       throw new HttpException(
         {
@@ -912,36 +944,41 @@ export class AuthService {
       )
     }
 
-    const written = await this.apiKeyTombstoneModel.updateOne(
-      { apiKeyId: id },
-      {
-        $setOnInsert: {
-          apiKeyId: id,
-          userId: apiKey.user,
-          deletedAt: new Date(),
-          apiKey,
-        },
-      },
-      { upsert: true },
-    )
+    const written = await this.apiKeyTombstoneRepository
+      .createQueryBuilder()
+      .insert()
+      .values({
+        apiKeyId: id,
+        userId: apiKey.user,
+        deletedAt: new Date(),
+        apiKey: apiKey as unknown as Record<string, unknown>,
+      })
+      .orIgnore()
+      .execute()
 
     try {
-      await this.apiKeyModel.deleteOne({ _id: id })
+      await this.apiKeyRepository.delete({ _id: id })
     } catch (error) {
       // The record must not outlive a delete that did not happen, or the key
       // reads as gone while it still exists. Only a record this call created
       // is taken back, and only while the key is still there: an error raised
       // after the delete landed leaves the record alone, since that is the
       // only copy of the key left.
-      if (written.upsertedCount && (await this.apiKeyModel.exists({ _id: id }))) {
-        await this.apiKeyTombstoneModel.deleteOne({ apiKeyId: id })
+      const tombstoneCreated =
+        Number(written.raw?.affectedRows ?? written.identifiers?.length ?? 0) >
+        0
+      if (
+        tombstoneCreated &&
+        (await this.apiKeyRepository.existsBy({ _id: id }))
+      ) {
+        await this.apiKeyTombstoneRepository.delete({ apiKeyId: id })
       }
       throw error
     }
   }
 
   async revokeApiKey(apiKeyId: string) {
-    const apiKey = await this.apiKeyModel.findById(apiKeyId)
+    const apiKey = await this.findApiKeyById(apiKeyId)
     if (!apiKey) {
       throw new HttpException(
         { error: 'Api key not found' },
@@ -949,7 +986,7 @@ export class AuthService {
       )
     }
     apiKey.revokedAt = new Date()
-    await apiKey.save()
+    await this.apiKeyRepository.save(apiKey)
 
     // Only revoking changes the live key count. Deleting one requires it to be
     // revoked already, so that path cannot move the number.
@@ -957,7 +994,7 @@ export class AuthService {
   }
 
   async renameApiKey(apiKeyId: string, name: string) {
-    const apiKey = await this.apiKeyModel.findById(apiKeyId)
+    const apiKey = await this.findApiKeyById(apiKeyId)
     if (!apiKey) {
       throw new HttpException(
         { error: 'Api key not found' },
@@ -965,7 +1002,7 @@ export class AuthService {
       )
     }
     apiKey.name = name
-    await apiKey.save()
+    await this.apiKeyRepository.save(apiKey)
   }
 
   /**
@@ -978,13 +1015,15 @@ export class AuthService {
     const { apiKey } = request
 
     if (apiKey) {
-      this.apiKeyModel
-        .findByIdAndUpdate(
-          apiKey._id,
-          { $inc: { usageCount: 1 }, lastUsedAt: new Date() },
-          { returnDocument: 'after' },
-        )
-        .exec()
+      this.apiKeyRepository
+        .createQueryBuilder()
+        .update(ApiKeyEntity)
+        .set({
+          usageCount: () => 'usage_count + 1',
+          lastUsedAt: new Date(),
+        })
+        .where('_id = :id', { id: String(apiKey._id) })
+        .execute()
         .catch((e) => {
           console.log('Failed to update api key usage count')
           console.log(e)

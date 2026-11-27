@@ -185,7 +185,7 @@ describe('planPromotion', () => {
 
 describe('CheckoutPromotionService', () => {
   const settingWith = (doc: any) => ({
-    findOne: jest.fn(() => ({ lean: jest.fn().mockResolvedValue(doc) })),
+    findOneBy: jest.fn().mockResolvedValue(doc),
   })
 
   const build = (settingModel: any, get: jest.Mock) => {
@@ -315,7 +315,7 @@ describe('CheckoutPromotionService', () => {
     const get = jest.fn().mockResolvedValue(discount())
     process.env.POLAR_DEFAULT_DISCOUNT_ID = 'disc_env'
     const service = build(
-      { findOne: jest.fn(() => ({ lean: jest.fn().mockRejectedValue(new Error('db')) })) },
+      { findOneBy: jest.fn().mockRejectedValue(new Error('db')) },
       get,
     )
 

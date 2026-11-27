@@ -5,8 +5,8 @@ import {
   HttpStatus,
   Injectable,
 } from '@nestjs/common'
-import mongoose from 'mongoose'
 import { GatewayService } from '../gateway.service'
+import { isDatabaseId } from '../../database/id'
 
 @Injectable()
 export class CanModifyDevice implements CanActivate {
@@ -18,7 +18,7 @@ export class CanModifyDevice implements CanActivate {
     const deviceId = request.params.id
     const userId = request.user?.id
 
-    const isValidId = mongoose.Types.ObjectId.isValid(deviceId)
+    const isValidId = isDatabaseId(deviceId)
     if (!isValidId) {
       throw new HttpException(
         { error: 'Invalid device id' },

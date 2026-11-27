@@ -1,4 +1,4 @@
-import { Types } from 'mongoose'
+import { isDatabaseId } from '../database/id'
 import { RECOVERY_MIN_VERSION_CODE } from './device-config'
 import { FCM_SEND_SKIPPED_ERROR_CODE } from './fcm-send-skip'
 import { HANDED_BY_PUSH } from './push-ownership'
@@ -9,7 +9,7 @@ import { SMSType } from './sms-type.enum'
 // that its push is not just slow, young enough to still be wanted, and not
 // handed out too many times already. It must also have been queued for a
 // build that remembers what it sent, so an older build's send is never repeated.
-export const REDISPATCH_AFTER_MS = 30 * 60 * 1000
+export const REQUEUE_AFTER_MS = 30 * 60 * 1000
 export const RECOVERY_WINDOW_MS = 72 * 60 * 60 * 1000
 export const MAX_DISPATCH_ATTEMPTS = 3
 export const CLAIM_LIMIT = 25
@@ -23,7 +23,7 @@ export function pendingRecoveryFilter(
   now: Date = new Date(),
   installId?: string,
 ) {
-  const redispatchBefore = new Date(now.getTime() - REDISPATCH_AFTER_MS)
+  const requeueBefore = new Date(now.getTime() - REQUEUE_AFTER_MS)
   const windowStart = new Date(now.getTime() - RECOVERY_WINDOW_MS)
   // No claim time on the row: wait until its push is overdue
   const byPushAge = {
@@ -31,10 +31,10 @@ export function pendingRecoveryFilter(
     $and: [
       {
         $or: [
-          { dispatchedAt: { $lt: redispatchBefore } },
+          { dispatchedAt: { $lt: requeueBefore } },
           {
             dispatchedAt: { $exists: false },
-            requestedAt: { $lt: redispatchBefore },
+            requestedAt: { $lt: requeueBefore },
           },
         ],
       },
@@ -42,13 +42,13 @@ export function pendingRecoveryFilter(
       {
         $or: [
           { dispatchDueAt: { $exists: false } },
-          { dispatchDueAt: { $lte: redispatchBefore } },
+          { dispatchDueAt: { $lte: requeueBefore } },
         ],
       },
     ],
   }
   return {
-    device: Types.ObjectId.isValid(deviceId) ? new Types.ObjectId(deviceId) : deviceId,
+    device: isDatabaseId(deviceId) ? deviceId.toLowerCase() : deviceId,
     type: SMSType.SENT,
     status: { $in: ['pending', 'dispatched', 'unknown'] as const },
     requestedAt: { $gte: windowStart },
@@ -83,7 +83,7 @@ export function pendingRecoveryFilter(
 
 // The same shape the push carries, so the app treats both alike
 export function toRecoveryPayload(sms: {
-  _id: Types.ObjectId
+  _id: unknown
   smsBatch?: unknown
   message?: string
   recipient?: string

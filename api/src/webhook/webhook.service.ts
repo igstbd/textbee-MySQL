@@ -1,15 +1,7 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common'
-import { Model, Types } from 'mongoose'
-import {
-  WebhookSubscription,
-  WebhookSubscriptionDocument,
-} from './schemas/webhook-subscription.schema'
-import { InjectModel } from '@nestjs/mongoose'
+import { InjectRepository } from '@nestjs/typeorm'
+import { DataSource, In, Repository } from 'typeorm'
 import { WebhookEvent } from './webhook-event.enum'
-import {
-  WebhookNotification,
-  WebhookNotificationDocument,
-} from './schemas/webhook-notification.schema'
 import axios from 'axios'
 import * as http from 'http'
 import * as https from 'https'
@@ -17,8 +9,11 @@ import { lookup as dnsLookup } from 'dns'
 import { BlockList, isIP, LookupFunction } from 'net'
 import { Cron } from '@nestjs/schedule'
 import * as crypto from 'crypto'
-import mongoose from 'mongoose'
-import { SMS } from '../gateway/schemas/sms.schema'
+import {
+  WebhookNotificationEntity,
+  WebhookSubscriptionEntity,
+} from './webhook.entity'
+import { createDatabaseId, isDatabaseId } from '../database/id'
 import { resolveSimUsedReport } from '../gateway/sim-report'
 import { smsErrorFields } from '../gateway/sms-errors'
 import { WebhookQueueService } from './queue/webhook-queue.service'
@@ -37,10 +32,6 @@ const DELIVERY_CLAIM_MS = 5 * 60 * 1000
 
 // Joined documents in delivery history carry fields this endpoint must not
 // expose. Drop them from the response.
-export const NOTIFICATION_SECRET_FIELDS = {
-  'webhookSubscriptionData.signingSecret': 0,
-} as const
-
 // The only device fields delivery history shows; nothing else of the device is joined
 export const NOTIFICATION_DEVICE_FIELDS = {
   _id: 0,
@@ -48,61 +39,6 @@ export const NOTIFICATION_DEVICE_FIELDS = {
   brand: 1,
   model: 1,
 } as const
-
-// Delivery status rules. A field the document never set counts as null; in an
-// aggregation expression a missing field is not equal to null, hence $ifNull.
-export const NOTIFICATION_STATUS_EXPRESSION = {
-  $switch: {
-    branches: [
-      {
-        case: { $ne: [{ $ifNull: ['$deliveredAt', null] }, null] },
-        then: 'delivered',
-      },
-      {
-        case: {
-          $or: [
-            { $ne: [{ $ifNull: ['$deliveryAttemptAbortedAt', null] }, null] },
-            { $gte: ['$deliveryAttemptCount', 10] },
-          ],
-        },
-        then: 'failed',
-      },
-      {
-        case: {
-          $and: [
-            { $gt: ['$deliveryAttemptCount', 0] },
-            { $lt: ['$deliveryAttemptCount', 10] },
-          ],
-        },
-        then: 'retrying',
-      },
-    ],
-    default: 'pending',
-  },
-}
-
-// The same rules as query predicates, so the status filter runs in $match.
-// In a query, `null` matches a missing field.
-export const NOTIFICATION_STATUS_FILTERS: Record<string, Record<string, any>> = {
-  delivered: { deliveredAt: { $ne: null } },
-  failed: {
-    deliveredAt: null,
-    $or: [
-      { deliveryAttemptAbortedAt: { $ne: null } },
-      { deliveryAttemptCount: { $gte: 10 } },
-    ],
-  },
-  retrying: {
-    deliveredAt: null,
-    deliveryAttemptAbortedAt: null,
-    deliveryAttemptCount: { $gt: 0, $lt: 10 },
-  },
-  pending: {
-    deliveredAt: null,
-    deliveryAttemptAbortedAt: null,
-    deliveryAttemptCount: { $not: { $gt: 0 } },
-  },
-}
 
 const blockedAddresses = new BlockList()
 for (const [address, prefix] of [
@@ -147,10 +83,11 @@ export const redactDeliveryUrl = (deliveryUrl: string): string => {
 @Injectable()
 export class WebhookService {
   constructor(
-    @InjectModel(WebhookSubscription.name)
-    private webhookSubscriptionModel: Model<WebhookSubscriptionDocument>,
-    @InjectModel(WebhookNotification.name)
-    private webhookNotificationModel: Model<WebhookNotificationDocument>,
+    @InjectRepository(WebhookSubscriptionEntity)
+    private readonly webhookSubscriptionRepository: Repository<WebhookSubscriptionEntity>,
+    @InjectRepository(WebhookNotificationEntity)
+    private readonly webhookNotificationRepository: Repository<WebhookNotificationEntity>,
+    private readonly dataSource: DataSource,
     private webhookQueueService: WebhookQueueService,
     private mailService: MailService,
     private usersService: UsersService,
@@ -158,9 +95,9 @@ export class WebhookService {
   ) {}
 
   async findOne({ user, webhookId }) {
-    const webhook = await this.webhookSubscriptionModel.findOne({
-      _id: webhookId,
-      user: user._id,
+    const webhook = await this.webhookSubscriptionRepository.findOneBy({
+      _id: String(webhookId),
+      user: String(user._id),
       deletedAt: null,
     })
 
@@ -171,8 +108,8 @@ export class WebhookService {
   }
 
   async findWebhooksForUser({ user }) {
-    return await this.webhookSubscriptionModel.find({
-      user: user._id,
+    return this.webhookSubscriptionRepository.findBy({
+      user: String(user._id),
       deletedAt: null,
     })
   }
@@ -200,10 +137,10 @@ export class WebhookService {
     // History is shown for every webhook subscription the user owns, including
     // soft-deleted ones, so the historical record is preserved even after the
     // user removes a webhook.
-    const userSubscriptionIds = await this.webhookSubscriptionModel.distinct(
-      '_id',
-      { user: user._id },
-    )
+    const userSubscriptions = await this.webhookSubscriptionRepository.findBy({
+      user: String(user._id),
+    })
+    const userSubscriptionIds = userSubscriptions.map((subscription) => subscription._id)
 
     if (userSubscriptionIds.length === 0) {
       const limitNum = Math.max(1, Number.parseInt(limit?.toString() ?? '10') || 10)
@@ -220,28 +157,27 @@ export class WebhookService {
 
     let allowedSubscriptionIds = userSubscriptionIds
     if (webhookSubscriptionId) {
-      if (!mongoose.Types.ObjectId.isValid(webhookSubscriptionId)) {
+      if (!isDatabaseId(webhookSubscriptionId)) {
         throw new HttpException(
           'Invalid webhookSubscriptionId',
           HttpStatus.BAD_REQUEST,
         )
       }
-      const requested = new mongoose.Types.ObjectId(webhookSubscriptionId)
-      const owns = userSubscriptionIds.some((id: any) =>
-        id.equals ? id.equals(requested) : id.toString() === requested.toString(),
-      )
+      const requested = webhookSubscriptionId
+      const owns = userSubscriptionIds.includes(requested)
       if (!owns) {
         throw new HttpException(
           'Subscription not found',
           HttpStatus.NOT_FOUND,
         )
       }
-      allowedSubscriptionIds = [requested] as any
+      allowedSubscriptionIds = [requested]
     }
-
-    const matchStage: any = {
-      webhookSubscription: { $in: allowedSubscriptionIds },
-    }
+    const query = this.webhookNotificationRepository
+      .createQueryBuilder('notification')
+      .where('notification.webhookSubscription IN (:...subscriptionIds)', {
+        subscriptionIds: allowedSubscriptionIds,
+      })
 
     if (eventType !== undefined && eventType !== '') {
       // Query strings can carry objects (eventType[$ne]=x); accept known event names only.
@@ -251,7 +187,7 @@ export class WebhookService {
       ) {
         throw new HttpException('Invalid eventType', HttpStatus.BAD_REQUEST)
       }
-      matchStage.event = eventType
+      query.andWhere('notification.event = :eventType', { eventType })
     }
 
     if (
@@ -260,7 +196,10 @@ export class WebhookService {
       !Number.isNaN(new Date(start).getTime()) &&
       !Number.isNaN(new Date(end).getTime())
     ) {
-      matchStage.createdAt = { $gte: new Date(start), $lte: new Date(end) }
+      query.andWhere('notification.createdAt BETWEEN :start AND :end', {
+        start: new Date(start),
+        end: new Date(end),
+      })
     }
 
 
@@ -269,77 +208,128 @@ export class WebhookService {
     const skip = (pageNum - 1) * limitNum
 
     if (status) {
-      const statusFilter =
-        typeof status === 'string' &&
-        Object.prototype.hasOwnProperty.call(NOTIFICATION_STATUS_FILTERS, status)
-          ? NOTIFICATION_STATUS_FILTERS[status]
-          : undefined
-      if (!statusFilter) {
+      if (!['delivered', 'failed', 'retrying', 'pending'].includes(status)) {
         return {
           data: [],
           meta: { page: pageNum, limit: limitNum, total: 0, totalPages: 0 },
         }
       }
-      Object.assign(matchStage, statusFilter)
+      if (status === 'delivered') {
+        query.andWhere('notification.deliveredAt IS NOT NULL')
+      } else {
+        query.andWhere('notification.deliveredAt IS NULL')
+        if (status === 'failed') {
+          query.andWhere(
+            '(notification.deliveryAttemptAbortedAt IS NOT NULL OR notification.deliveryAttemptCount >= 10)',
+          )
+        } else if (status === 'retrying') {
+          query
+            .andWhere('notification.deliveryAttemptAbortedAt IS NULL')
+            .andWhere('notification.deliveryAttemptCount > 0')
+            .andWhere('notification.deliveryAttemptCount < 10')
+        } else {
+          query
+            .andWhere('notification.deliveryAttemptAbortedAt IS NULL')
+            .andWhere('notification.deliveryAttemptCount = 0')
+        }
+      }
     }
 
     if (deviceId) {
-      if (!mongoose.Types.ObjectId.isValid(deviceId)) {
+      if (!isDatabaseId(deviceId)) {
         throw new HttpException(
           'Invalid deviceId',
           HttpStatus.BAD_REQUEST,
         )
       }
 
-      // Copied from sms.device when the notification is created.
-      matchStage['payload.deviceId'] = new mongoose.Types.ObjectId(deviceId)
+      query.andWhere(
+        'JSON_UNQUOTE(JSON_EXTRACT(notification.payload, "$.deviceId")) = :deviceId',
+        { deviceId },
+      )
     }
 
-    // Filter, sort and page first, so the lookups run for one page only.
-    const [total, data] = await Promise.all([
-      this.webhookNotificationModel.countDocuments(matchStage),
-      this.webhookNotificationModel.aggregate([
-        { $match: matchStage },
-        { $sort: { createdAt: -1, _id: -1 } },
-        { $skip: skip },
-        { $limit: limitNum },
-        {
-          $lookup: {
-            from: 'sms',
-            localField: 'sms',
-            foreignField: '_id',
-            as: 'smsData',
-          },
-        },
-        { $unwind: { path: '$smsData', preserveNullAndEmptyArrays: true } },
-        {
-          $lookup: {
-            from: 'devices',
-            localField: 'smsData.device',
-            foreignField: '_id',
-            pipeline: [{ $project: NOTIFICATION_DEVICE_FIELDS }],
-            as: 'deviceData',
-          },
-        },
-        { $unwind: { path: '$deviceData', preserveNullAndEmptyArrays: true } },
-        {
-          $lookup: {
-            from: 'webhooksubscriptions',
-            localField: 'webhookSubscription',
-            foreignField: '_id',
-            as: 'webhookSubscriptionData',
-          },
-        },
-        {
-          $unwind: {
-            path: '$webhookSubscriptionData',
-            preserveNullAndEmptyArrays: true,
-          },
-        },
-        { $addFields: { computedStatus: NOTIFICATION_STATUS_EXPRESSION } },
-        { $project: NOTIFICATION_SECRET_FIELDS },
-      ]),
+    const [total, notifications] = await Promise.all([
+      query.clone().getCount(),
+      query
+        .orderBy('notification.createdAt', 'DESC')
+        .addOrderBy('notification._id', 'DESC')
+        .skip(skip)
+        .take(limitNum)
+        .getMany(),
     ])
+    const smsIds = notifications.map((notification) => notification.sms).filter(Boolean)
+    const subscriptionIds = [
+      ...new Set(notifications.map((notification) => notification.webhookSubscription)),
+    ]
+    const [smsRows, subscriptionRows] = await Promise.all([
+      smsIds.length
+        ? this.dataSource.query(
+            'SELECT * FROM sms WHERE id IN (?)',
+            [smsIds],
+          )
+        : [],
+      subscriptionIds.length
+        ? this.dataSource.query(
+            'SELECT id, user_id, name, is_active, events, delivery_url, successful_delivery_count, delivery_failure_count, delivery_attempt_count, last_delivery_attempt_at, last_delivery_success_at, last_delivery_failure_at, last_enabled_at, notes, deleted_at, created_at, updated_at FROM webhook_subscriptions WHERE id IN (?)',
+            [subscriptionIds],
+          )
+        : [],
+    ])
+    const smsById = new Map<string, Record<string, any>>(
+      smsRows.map((row: any) => [
+        String(row.id),
+        this.normalizeDatabaseRow(row),
+      ]),
+    )
+    const deviceIds = [...new Set(
+      smsRows.map((row: any) => String(row.device_id ?? row.device)).filter(Boolean),
+    )]
+    const deviceRows = deviceIds.length
+      ? await this.dataSource.query(
+          'SELECT id, name, brand, model FROM devices WHERE id IN (?)',
+          [deviceIds],
+        )
+      : []
+    const deviceById = new Map<string, Record<string, any>>(
+      deviceRows.map((row: any) => {
+        const device = this.normalizeDatabaseRow(row)
+        delete device._id
+        return [String(row.id), device] as [string, Record<string, any>]
+      }),
+    )
+    const subscriptionById = new Map<string, Record<string, any>>(
+      subscriptionRows.map((row: any) => [
+        String(row.id),
+        this.normalizeDatabaseRow(row),
+      ]),
+    )
+    const data = notifications.map((notification) => {
+      const smsData = notification.sms ? smsById.get(notification.sms) : undefined
+      if (smsData?.deviceId && !smsData.device) {
+        smsData.device = smsData.deviceId
+      }
+      if (smsData?.smsBatchId && !smsData.smsBatch) {
+        smsData.smsBatch = smsData.smsBatchId
+      }
+      const rawDeviceId = smsData?.device
+      const deviceData = rawDeviceId ? deviceById.get(String(rawDeviceId)) : undefined
+      const computedStatus = notification.deliveredAt
+        ? 'delivered'
+        : notification.deliveryAttemptAbortedAt || notification.deliveryAttemptCount >= 10
+          ? 'failed'
+          : notification.deliveryAttemptCount > 0
+            ? 'retrying'
+            : 'pending'
+      return {
+        ...notification,
+        computedStatus,
+        ...(smsData && { smsData: { ...smsData, ...(deviceData && { deviceData }) } }),
+        ...(subscriptionById.has(notification.webhookSubscription) && {
+          webhookSubscriptionData: subscriptionById.get(notification.webhookSubscription),
+        }),
+      }
+    })
 
     const totalPages = Math.ceil(total / limitNum)
 
@@ -376,8 +366,8 @@ export class WebhookService {
 
     const webhookLimit = await this.getWebhookLimit(user._id)
     if (webhookLimit !== -1) {
-      const existingCount = await this.webhookSubscriptionModel.countDocuments({
-        user: user._id,
+      const existingCount = await this.webhookSubscriptionRepository.countBy({
+        user: String(user._id),
         deletedAt: null,
       })
       if (existingCount >= webhookLimit) {
@@ -397,21 +387,27 @@ export class WebhookService {
     // const webhookSignatureKey = process.env.WEBHOOK_SIGNATURE_KEY
     // const encryptedSigningSecret = encrypt(signingSecret, webhookSignatureKey)
 
-    const webhookSubscription = await this.webhookSubscriptionModel.create({
-      user: user._id,
+    const webhookSubscription = await this.webhookSubscriptionRepository.save({
+      _id: createDatabaseId(),
+      user: String(user._id),
       name: this.normalizeName(name),
       events,
       deliveryUrl,
       signingSecret,
+      isActive: true,
+      successfulDeliveryCount: 0,
+      deliveryFailureCount: 0,
+      deliveryAttemptCount: 0,
+      notes: [],
     })
 
     return webhookSubscription
   }
 
   async update({ user, webhookId, updateWebhookDto }) {
-    const webhookSubscription = await this.webhookSubscriptionModel.findOne({
-      _id: webhookId,
-      user: user._id,
+    const webhookSubscription = await this.webhookSubscriptionRepository.findOneBy({
+      _id: String(webhookId),
+      user: String(user._id),
       deletedAt: null,
     })
 
@@ -469,24 +465,18 @@ export class WebhookService {
       }
       webhookSubscription.events = updateWebhookDto.events
     }
-    await webhookSubscription.save()
+    await this.webhookSubscriptionRepository.save(webhookSubscription)
 
     return webhookSubscription
   }
 
   async remove({ user, webhookId }) {
-    const result = await this.webhookSubscriptionModel.updateOne(
-      {
-        _id: webhookId,
-        user: user._id,
-        deletedAt: null,
-      },
-      {
-        $set: { deletedAt: new Date(), isActive: false },
-      },
+    const result = await this.webhookSubscriptionRepository.update(
+      { _id: String(webhookId), user: String(user._id), deletedAt: null },
+      { deletedAt: new Date(), isActive: false },
     )
 
-    if (result.matchedCount === 0) {
+    if (!result.affected) {
       throw new HttpException('Subscription not found', HttpStatus.NOT_FOUND)
     }
 
@@ -500,10 +490,24 @@ export class WebhookService {
     return trimmed.slice(0, 64)
   }
 
+  private normalizeDatabaseRow(row: Record<string, any>): Record<string, any> {
+    const result = Object.fromEntries(
+      Object.entries(row).map(([key, value]) => [
+        key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()),
+        value,
+      ]),
+    )
+    if (row.id !== undefined) {
+      result._id = String(row.id)
+      delete result.id
+    }
+    return result
+  }
+
   // Subscription override, then plan, then MAX_WEBHOOKS_PER_USER. -1 means
   // unlimited. If the lookup itself fails, ask the caller to retry instead of
   // applying a default that may be lower than the user's plan.
-  private async getWebhookLimit(userId: Types.ObjectId | string): Promise<number> {
+  private async getWebhookLimit(userId: string): Promise<number> {
     try {
       const limits = await this.billingService.getUserLimits(userId?.toString())
       return limits?.webhookLimit ?? defaultWebhookLimit()
@@ -603,12 +607,16 @@ export class WebhookService {
       throw new HttpException('Invalid event type', HttpStatus.BAD_REQUEST)
     }
 
-    const webhookSubscriptions = await this.webhookSubscriptionModel.find({
-      user: user._id,
-      events: { $in: [event] },
-      isActive: true,
-      deletedAt: null,
-    })
+    const webhookSubscriptions = await this.webhookSubscriptionRepository
+      .createQueryBuilder('subscription')
+      .where('subscription.user = :user', { user: String(user._id) })
+      .andWhere('subscription.isActive = 1')
+      .andWhere('subscription.deletedAt IS NULL')
+      .andWhere(
+        'JSON_CONTAINS(subscription.events, JSON_QUOTE(:event)) = 1',
+        { event },
+      )
+      .getMany()
 
     if (webhookSubscriptions.length === 0) {
       return
@@ -619,16 +627,18 @@ export class WebhookService {
     const alreadyNotified = new Set(
       event === WebhookEvent.UNKNOWN_STATE
         ? []
-        : (
-            await this.webhookNotificationModel.distinct('webhookSubscription', {
-              sms: sms._id,
-              event,
-              webhookSubscription: {
-                $in: webhookSubscriptions.map((s) => s._id),
-              },
-              deliveryAttemptAbortedAt: null,
-            })
-          ).map(String),
+        : await this.webhookNotificationRepository
+            .createQueryBuilder('notification')
+            .select('DISTINCT notification.webhookSubscription', 'subscriptionId')
+            .where('notification.sms = :sms', { sms: String(sms._id) })
+            .andWhere('notification.event = :event', { event })
+            .andWhere(
+              'notification.webhookSubscription IN (:...subscriptionIds)',
+              { subscriptionIds: webhookSubscriptions.map((s) => s._id) },
+            )
+            .andWhere('notification.deliveryAttemptAbortedAt IS NULL')
+            .getRawMany()
+            .then((rows) => rows.map((row) => String(row.subscriptionId))),
     )
     const pending = webhookSubscriptions.filter(
       (subscription) => !alreadyNotified.has(String(subscription._id)),
@@ -657,8 +667,8 @@ export class WebhookService {
     sms,
     event,
   }: {
-    subscription: WebhookSubscriptionDocument
-    sms: SMS
+    subscription: WebhookSubscriptionEntity
+    sms: any
     event: WebhookEvent
   }) {
     const idempotencyKey = crypto.randomUUID()
@@ -738,13 +748,15 @@ export class WebhookService {
       payload.simUsed = simUsed
     }
 
-    const webhookNotification = await this.webhookNotificationModel.create({
+    const webhookNotification = await this.webhookNotificationRepository.save({
+      _id: createDatabaseId(),
       webhookSubscription: subscription._id,
       event,
       payload,
-      sms,
+      sms: String(sms._id),
       idempotencyKey,
       deliveryUrl: deliveryUrlSnapshot,
+      deliveryAttemptCount: 0,
     })
 
     try {
@@ -753,10 +765,10 @@ export class WebhookService {
       )
     } catch (error) {
       // Due now, so the retry cron picks it up instead of it staying pending forever.
-      await this.webhookNotificationModel
-        .updateOne(
+      await this.webhookNotificationRepository
+        .update(
           { _id: webhookNotification._id },
-          { $set: { nextDeliveryAttemptAt: new Date() } },
+          { nextDeliveryAttemptAt: new Date() },
         )
         .catch(() => undefined)
       throw error
@@ -766,26 +778,22 @@ export class WebhookService {
   async attemptWebhookDelivery(notificationId: string) {
     const now = new Date()
     // Claims the notification so a duplicate or stale job cannot send it again.
-    const webhookNotification =
-      await this.webhookNotificationModel.findOneAndUpdate(
-        {
-          _id: notificationId,
-          deliveredAt: null,
-          deliveryAttemptAbortedAt: null,
-          $or: [
-            { nextDeliveryAttemptAt: null },
-            { nextDeliveryAttemptAt: { $lte: now } },
-          ],
-        },
-        {
-          $set: {
-            nextDeliveryAttemptAt: new Date(
-              now.getTime() + DELIVERY_CLAIM_MS,
-            ),
-          },
-        },
-        { returnDocument: 'after' },
+    const claim = await this.webhookNotificationRepository
+      .createQueryBuilder()
+      .update()
+      .set({ nextDeliveryAttemptAt: new Date(now.getTime() + DELIVERY_CLAIM_MS) })
+      .where(
+        'id = :id AND delivered_at IS NULL AND delivery_attempt_aborted_at IS NULL',
+        { id: notificationId },
       )
+      .andWhere(
+        '(next_delivery_attempt_at IS NULL OR next_delivery_attempt_at <= :now)',
+        { now },
+      )
+      .execute()
+    const webhookNotification = claim.affected
+      ? await this.webhookNotificationRepository.findOneBy({ _id: notificationId })
+      : null
 
     if (!webhookNotification) {
       console.log(
@@ -794,23 +802,21 @@ export class WebhookService {
       return
     }
 
-    const wsRef = webhookNotification.webhookSubscription
-    const webhookSubscriptionId =
-      wsRef instanceof Types.ObjectId ? wsRef : wsRef._id!
-    const webhookSubscription = await this.webhookSubscriptionModel.findById(
-      webhookSubscriptionId,
-    )
+    const webhookSubscriptionId = webhookNotification.webhookSubscription
+    const webhookSubscription = await this.webhookSubscriptionRepository.findOneBy({
+      _id: webhookSubscriptionId,
+    })
 
     if (!webhookSubscription) {
       webhookNotification.deliveryAttemptAbortedAt = now
-      await webhookNotification.save()
+      await this.webhookNotificationRepository.save(webhookNotification)
       console.log(`Webhook subscription not found for ${webhookSubscriptionId}`)
       return
     }
 
     if (!webhookSubscription.isActive || webhookSubscription.deletedAt) {
       webhookNotification.deliveryAttemptAbortedAt = now
-      await webhookNotification.save()
+      await this.webhookNotificationRepository.save(webhookNotification)
       console.log(
         `Webhook subscription is not deliverable for ${webhookNotification._id} (active=${webhookSubscription.isActive}, deleted=${!!webhookSubscription.deletedAt}), aborting delivery`,
       )
@@ -881,15 +887,18 @@ export class WebhookService {
       webhookNotification.deliveredAt = now
       webhookNotification.httpStatusCode = httpStatusCode
       webhookNotification.responseBody = responseBody
-      await webhookNotification.save()
+      await this.webhookNotificationRepository.save(webhookNotification)
 
-      await this.webhookSubscriptionModel.updateOne(
-        { _id: webhookSubscription._id },
-        {
-          $inc: { successfulDeliveryCount: 1, deliveryAttemptCount: 1 },
-          $set: { lastDeliverySuccessAt: now },
-        },
-      )
+      await this.webhookSubscriptionRepository
+        .createQueryBuilder()
+        .update()
+        .set({
+          successfulDeliveryCount: () => 'successful_delivery_count + 1',
+          deliveryAttemptCount: () => 'delivery_attempt_count + 1',
+          lastDeliverySuccessAt: now,
+        })
+        .where('id = :id', { id: webhookSubscription._id })
+        .execute()
     } catch (e) {
       // Classify error type
       if (e.response?.status) {
@@ -931,15 +940,18 @@ export class WebhookService {
         webhookNotification.nextDeliveryAttemptAt = undefined
       }
 
-      await webhookNotification.save()
+      await this.webhookNotificationRepository.save(webhookNotification)
 
-      await this.webhookSubscriptionModel.updateOne(
-        { _id: webhookSubscription._id },
-        {
-          $inc: { deliveryFailureCount: 1, deliveryAttemptCount: 1 },
-          $set: { lastDeliveryFailureAt: now },
-        },
-      )
+      await this.webhookSubscriptionRepository
+        .createQueryBuilder()
+        .update()
+        .set({
+          deliveryFailureCount: () => 'delivery_failure_count + 1',
+          deliveryAttemptCount: () => 'delivery_attempt_count + 1',
+          lastDeliveryFailureAt: now,
+        })
+        .where('id = :id', { id: webhookSubscription._id })
+        .execute()
 
       console.log(
         `Failed to deliver webhook notification: ID ${webhookNotification._id}, status code: ${httpStatusCode}, error type: ${errorType}, message: ${e.message}`,
@@ -988,27 +1000,30 @@ export class WebhookService {
     const oneMonthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
 
     // Mark notifications older than one month as aborted so they are no longer retried
-    await this.webhookNotificationModel.updateMany(
-      {
-        nextDeliveryAttemptAt: { $lte: fiveMinutesAgo },
-        deliveredAt: null,
-        deliveryAttemptCount: { $lt: 10 },
-        deliveryAttemptAbortedAt: null,
-        createdAt: { $lt: oneMonthAgo },
-      },
-      { $set: { deliveryAttemptAbortedAt: now } },
-    )
-
-    const notifications = await this.webhookNotificationModel
-      .find({
-        nextDeliveryAttemptAt: { $lte: fiveMinutesAgo },
-        deliveredAt: null,
-        deliveryAttemptCount: { $lt: 10 },
-        deliveryAttemptAbortedAt: null,
-        createdAt: { $gte: oneMonthAgo },
+    await this.webhookNotificationRepository
+      .createQueryBuilder()
+      .update()
+      .set({ deliveryAttemptAbortedAt: now })
+      .where('next_delivery_attempt_at <= :due AND created_at < :monthAgo', {
+        due: fiveMinutesAgo,
+        monthAgo: oneMonthAgo,
       })
-      .sort({ nextDeliveryAttemptAt: 1 })
-      .limit(200)
+      .andWhere('delivered_at IS NULL AND delivery_attempt_count < 10')
+      .andWhere('delivery_attempt_aborted_at IS NULL')
+      .execute()
+
+    const notifications = await this.webhookNotificationRepository
+      .createQueryBuilder('notification')
+      .where('notification.nextDeliveryAttemptAt <= :due', {
+        due: fiveMinutesAgo,
+      })
+      .andWhere('notification.deliveredAt IS NULL')
+      .andWhere('notification.deliveryAttemptCount < 10')
+      .andWhere('notification.deliveryAttemptAbortedAt IS NULL')
+      .andWhere('notification.createdAt >= :monthAgo', { monthAgo: oneMonthAgo })
+      .orderBy('notification.nextDeliveryAttemptAt', 'ASC')
+      .take(200)
+      .getMany()
 
     if (notifications.length === 0) {
       return
@@ -1071,59 +1086,42 @@ export class WebhookService {
     )
     const graceSince = new Date(now.getTime() - graceHours * 60 * 60 * 1000)
 
-    const subscriptionCounts = await this.webhookNotificationModel.aggregate<{
-      _id: mongoose.Types.ObjectId
-      count: number
-    }>([
-      {
-        $addFields: {
-          _finalizedAt: {
-            $ifNull: ['$lastDeliveryAttemptAt', '$createdAt'],
-          },
-        },
-      },
-      {
-        $match: {
-          deliveredAt: null,
-          _finalizedAt: { $gte: since },
-          $or: [
-            { deliveryAttemptAbortedAt: { $ne: null } },
-            { deliveryAttemptCount: { $gte: 10 } },
-          ],
-        },
-      },
-      { $group: { _id: '$webhookSubscription', count: { $sum: 1 } } },
-      { $match: { count: { $gte: threshold } } },
-    ])
+    const subscriptionCounts =     await this.dataSource.query(
+      `SELECT webhook_subscription_id AS subscriptionId, COUNT(*) AS count
+       FROM webhook_notifications
+       WHERE delivered_at IS NULL
+         AND COALESCE(last_delivery_attempt_at, created_at) >= ?
+         AND (delivery_attempt_aborted_at IS NOT NULL OR delivery_attempt_count >= 10)
+       GROUP BY webhook_subscription_id
+       HAVING COUNT(*) >= ?`,
+      [since, threshold],
+    )
 
     if (subscriptionCounts.length === 0) {
       return
     }
 
-    const subscriptionIds = subscriptionCounts.map((s) => s._id)
-    const failureCountBySubscriptionId = new Map(
-      subscriptionCounts.map((s) => [s._id.toString(), s.count]),
+    const subscriptionIds = subscriptionCounts.map((s) => s.subscriptionId)
+    const failureCountBySubscriptionId = new Map<string, number>(
+      subscriptionCounts.map((s) => [String(s.subscriptionId), Number(s.count)]),
     )
 
-    const successCounts = await this.webhookNotificationModel.aggregate<{
-      _id: mongoose.Types.ObjectId
-      count: number
-    }>([
-      {
-        $match: {
-          webhookSubscription: { $in: subscriptionIds },
-          deliveredAt: { $ne: null, $gte: since },
-        },
-      },
-      { $group: { _id: '$webhookSubscription', count: { $sum: 1 } } },
-    ])
-    const successCountBySubscriptionId = new Map(
-      successCounts.map((s) => [s._id.toString(), s.count]),
+    const successCounts = subscriptionIds.length
+      ? await this.dataSource.query(
+          `SELECT webhook_subscription_id AS subscriptionId, COUNT(*) AS count
+           FROM webhook_notifications
+           WHERE webhook_subscription_id IN (?) AND delivered_at >= ?
+           GROUP BY webhook_subscription_id`,
+          [subscriptionIds, since],
+        )
+      : []
+    const successCountBySubscriptionId = new Map<string, number>(
+      successCounts.map((s) => [String(s.subscriptionId), Number(s.count)]),
     )
 
     const subscriptionsToDisable: { subscriptionId: string; failureCount: number; successCount: number; totalAttempts: number; failureRatePercent: number }[] = []
     for (const s of subscriptionCounts) {
-      const sid = s._id.toString()
+      const sid = String(s.subscriptionId)
       const failureCount = failureCountBySubscriptionId.get(sid) ?? 0
       const successCount = successCountBySubscriptionId.get(sid) ?? 0
       const totalAttempts = failureCount + successCount
@@ -1145,11 +1143,16 @@ export class WebhookService {
     }
 
     const subscriptionIdSet = new Set(subscriptionsToDisable.map((s) => s.subscriptionId))
-    const activeSubscriptions = await this.webhookSubscriptionModel.find({
-      _id: { $in: subscriptionIds.filter((id) => subscriptionIdSet.has(id.toString())) },
-      isActive: true,
-      deletedAt: null,
-    })
+    const activeIds = subscriptionIds.filter((id) =>
+      subscriptionIdSet.has(String(id)),
+    )
+    const activeSubscriptions = activeIds.length
+      ? await this.webhookSubscriptionRepository.findBy({
+          _id: In(activeIds.map(String)),
+          isActive: true,
+          deletedAt: null,
+        })
+      : []
 
     const ctaUrlBase = process.env.FRONTEND_URL || 'https://app.textbee.dev'
     const disabledInThisRun: {
@@ -1170,11 +1173,18 @@ export class WebhookService {
       )
       if (!stats) continue
 
-      if (graceHours > 0 && subscription?.lastEnabledAt >= graceSince) {
+      if (
+        graceHours > 0 &&
+        subscription?.lastEnabledAt &&
+        subscription.lastEnabledAt >= graceSince
+      ) {
         continue
       }
 
-      if (subscription?.lastDeliverySuccessAt >= twentyFourHoursAgo) {
+      if (
+        subscription?.lastDeliverySuccessAt &&
+        subscription.lastDeliverySuccessAt >= twentyFourHoursAgo
+      ) {
         continue
       }
 
@@ -1182,15 +1192,13 @@ export class WebhookService {
       const noteText = `Auto-disabled: ${failureCount} failed and ${successCount} succeeded (${totalAttempts} total) in the last ${lookbackDays} days — failure rate ${failureRatePercent}%. Re-enable in dashboard when your endpoint is ready.`
       const noteEntry = { at: new Date(), text: noteText }
 
-      const result = await this.webhookSubscriptionModel.updateOne(
+      const notes = [...(subscription.notes ?? []), noteEntry]
+      const result = await this.webhookSubscriptionRepository.update(
         { _id: subscription._id, isActive: true, deletedAt: null },
-        {
-          $set: { isActive: false },
-          $push: { notes: noteEntry },
-        },
+        { isActive: false, notes },
       )
 
-      if (result.modifiedCount === 0) {
+      if (!result.affected) {
         continue
       }
 

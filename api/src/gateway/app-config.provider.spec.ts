@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common'
-import { getModelToken } from '@nestjs/mongoose'
+import { getRepositoryToken } from '@nestjs/typeorm'
 import {
   APP_CONFIG_ID,
   APP_CONFIG_READ_TIMEOUT_MS,
@@ -17,14 +17,13 @@ import {
   setPlatformValues,
 } from './app-settings'
 import { deviceConfigFor } from './device-config'
-import { AppConfig } from './schemas/app-config.schema'
+import { AppConfigEntity } from '../database/entities/gateway.entity'
 
 describe('AppConfigProvider', () => {
   const env = { ...process.env }
   let read: jest.Mock
-  let maxTimeMS: jest.Mock
   let write: jest.Mock
-  let model: { findById: jest.Mock; updateOne: jest.Mock }
+  let model: { findOne: jest.Mock; upsert: jest.Mock }
   let provider: AppConfigProvider
   let errorSpy: jest.SpyInstance
   let warnSpy: jest.SpyInstance
@@ -36,14 +35,9 @@ describe('AppConfigProvider', () => {
     delete process.env.APP_CONFIG_ENV_SNAPSHOT_ENABLED
     setPlatformValues({})
     read = jest.fn().mockResolvedValue(null)
-    maxTimeMS = jest.fn().mockImplementation(() => ({ lean: read }))
     model = {
-      findById: jest
-        .fn()
-        .mockImplementation(() => ({ select: () => ({ maxTimeMS }) })),
-      updateOne: jest
-        .fn()
-        .mockImplementation(() => ({ maxTimeMS: () => write() })),
+      findOne: jest.fn().mockImplementation(() => read()),
+      upsert: jest.fn().mockImplementation(() => write()),
     }
     write = jest.fn().mockResolvedValue({ acknowledged: true })
     provider = new AppConfigProvider(model as any)
@@ -70,13 +64,15 @@ describe('AppConfigProvider', () => {
     })
 
     expect(appConfigProviderFactory.inject).toEqual([
-      getModelToken(AppConfig.name),
+      getRepositoryToken(AppConfigEntity),
     ])
     provider = await appConfigProviderFactory.useFactory(model)
 
     expect(provider).toBeInstanceOf(AppConfigProvider)
-    expect(model.findById).toHaveBeenCalledWith(APP_CONFIG_ID)
-    expect(maxTimeMS).toHaveBeenCalledWith(APP_CONFIG_READ_TIMEOUT_MS)
+    expect(model.findOne).toHaveBeenCalledWith({
+      where: { _id: APP_CONFIG_ID },
+      select: { _id: true, values: true },
+    })
     expect(deviceConfigFor({}).periodicJobMinutes).toBe(60)
     expect(deviceConfigFor({}).pullEnabled).toBe(true)
   })
@@ -110,21 +106,21 @@ describe('AppConfigProvider', () => {
     expect(errorSpy).toHaveBeenCalledTimes(1)
     // Many requests, no extra reads or logs
     for (let i = 0; i < 100; i++) deviceConfigFor({})
-    expect(model.findById).toHaveBeenCalledTimes(1)
+    expect(model.findOne).toHaveBeenCalledTimes(1)
     expect(errorSpy).toHaveBeenCalledTimes(1)
 
     read.mockResolvedValueOnce({ values: { periodicJobMinutes: 60 } })
     await jest.advanceTimersByTimeAsync(APP_CONFIG_RETRY_MS)
-    expect(model.findById).toHaveBeenCalledTimes(2)
+    expect(model.findOne).toHaveBeenCalledTimes(2)
     expect(resolveSetting('periodicJobMinutes')).toBe(60)
 
     // After a good read the normal interval applies
     await jest.advanceTimersByTimeAsync(APP_CONFIG_RETRY_MS)
-    expect(model.findById).toHaveBeenCalledTimes(2)
+    expect(model.findOne).toHaveBeenCalledTimes(2)
     await jest.advanceTimersByTimeAsync(
       APP_CONFIG_REFRESH_MS - APP_CONFIG_RETRY_MS,
     )
-    expect(model.findById).toHaveBeenCalledTimes(3)
+    expect(model.findOne).toHaveBeenCalledTimes(3)
   })
 
   it('gives up on a read after 5 seconds and starts no new read for 60 seconds while it hangs', async () => {
@@ -145,13 +141,13 @@ describe('AppConfigProvider', () => {
       APP_CONFIG_RETRY_MS
     for (let i = 0; i < ticksInWindow; i++) {
       await jest.advanceTimersByTimeAsync(APP_CONFIG_RETRY_MS)
-      expect(model.findById).toHaveBeenCalledTimes(1)
+      expect(model.findOne).toHaveBeenCalledTimes(1)
     }
     expect(errorSpy).toHaveBeenCalledTimes(1)
 
     // Pending for more than 60 seconds: counted as lost, one new read starts
     await jest.advanceTimersByTimeAsync(APP_CONFIG_RETRY_MS)
-    expect(model.findById).toHaveBeenCalledTimes(2)
+    expect(model.findOne).toHaveBeenCalledTimes(2)
     expect(resolveSetting('periodicJobMinutes')).toBe(90)
     expect(errorSpy).toHaveBeenCalledTimes(1)
   })
@@ -172,7 +168,7 @@ describe('AppConfigProvider', () => {
 
     // The second read also times out, so both are late when they settle
     await jest.advanceTimersByTimeAsync(APP_CONFIG_STALLED_READ_MS)
-    expect(model.findById).toHaveBeenCalledTimes(2)
+    expect(model.findOne).toHaveBeenCalledTimes(2)
     await jest.advanceTimersByTimeAsync(APP_CONFIG_READ_TIMEOUT_MS)
     expect(errorSpy).toHaveBeenCalledTimes(2)
 
@@ -202,7 +198,7 @@ describe('AppConfigProvider', () => {
 
     // The read settled, so the next tick reads again
     await jest.advanceTimersByTimeAsync(APP_CONFIG_REFRESH_MS)
-    expect(model.findById).toHaveBeenCalledTimes(2)
+    expect(model.findOne).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the last good values when a later read fails', async () => {
@@ -212,7 +208,7 @@ describe('AppConfigProvider', () => {
     read.mockRejectedValueOnce(new Error('timeout'))
     await jest.advanceTimersByTimeAsync(APP_CONFIG_REFRESH_MS)
 
-    expect(model.findById).toHaveBeenCalledTimes(2)
+    expect(model.findOne).toHaveBeenCalledTimes(2)
     expect(resolveSetting('periodicJobMinutes')).toBe(60)
     expect(errorSpy).toHaveBeenCalledTimes(1)
   })
@@ -220,7 +216,7 @@ describe('AppConfigProvider', () => {
   it('reads only on the interval, never while configs are built between ticks', async () => {
     read.mockResolvedValueOnce({ values: { periodicJobMinutes: 60 } })
     await provider.start()
-    expect(model.findById).toHaveBeenCalledTimes(1)
+    expect(model.findOne).toHaveBeenCalledTimes(1)
 
     read.mockResolvedValueOnce({ values: { periodicJobMinutes: 90 } })
     for (let i = 0; i < 10; i++) {
@@ -228,10 +224,10 @@ describe('AppConfigProvider', () => {
       expect(deviceConfigFor({}).periodicJobMinutes).toBe(60)
       expect(resolveSetting('carrierVerdictEnabled', {})).toBe(false)
     }
-    expect(model.findById).toHaveBeenCalledTimes(1)
+    expect(model.findOne).toHaveBeenCalledTimes(1)
 
     await jest.advanceTimersByTimeAsync(10)
-    expect(model.findById).toHaveBeenCalledTimes(2)
+    expect(model.findOne).toHaveBeenCalledTimes(2)
     expect(deviceConfigFor({}).periodicJobMinutes).toBe(90)
   })
 
@@ -251,7 +247,7 @@ describe('AppConfigProvider', () => {
 
     await jest.advanceTimersByTimeAsync(APP_CONFIG_REFRESH_MS * 3)
 
-    expect(model.findById).toHaveBeenCalledTimes(1)
+    expect(model.findOne).toHaveBeenCalledTimes(1)
   })
 
   it('does not start a second read while one is running', async () => {
@@ -263,7 +259,7 @@ describe('AppConfigProvider', () => {
 
     const first = provider.refresh()
     await provider.refresh()
-    expect(model.findById).toHaveBeenCalledTimes(2)
+    expect(model.findOne).toHaveBeenCalledTimes(2)
 
     finish({ values: { periodicJobMinutes: 120 } })
     await first
@@ -282,7 +278,7 @@ describe('AppConfigProvider', () => {
     expect(resolveSetting('pullEnabled')).toBe(true)
 
     await jest.advanceTimersByTimeAsync(APP_CONFIG_REFRESH_MS * 2)
-    expect(model.findById).toHaveBeenCalledTimes(3)
+    expect(model.findOne).toHaveBeenCalledTimes(3)
     expect(warnSpy).toHaveBeenCalledTimes(1)
 
     read.mockResolvedValue({ values: { latestVersionName: 'x'.repeat(33) } })
@@ -315,30 +311,29 @@ describe('AppConfigProvider', () => {
       await provider.start()
       await jest.advanceTimersByTimeAsync(0)
 
-      expect(model.updateOne).toHaveBeenCalledTimes(1)
-      const [filter, update, options] = model.updateOne.mock.calls[0]
-      expect(filter).toEqual({ _id: APP_CONFIG_ID })
-      expect(options).toEqual({ upsert: true })
-      expect(Object.keys(update)).toEqual(['$set'])
-      expect(Object.keys(update.$set)).toEqual(['env', 'envUpdatedAt'])
-      expect(update.$set.env).toEqual({
+      expect(model.upsert).toHaveBeenCalledTimes(1)
+      const [row, conflictPaths] = model.upsert.mock.calls[0]
+      expect(row._id).toBe(APP_CONFIG_ID)
+      expect(conflictPaths).toEqual(['_id'])
+      expect(row.env).toEqual({
         pullEnabled: true,
         periodicJobMinutes: 60,
         latestVersionName: '2.9.0',
         analyticsEnabled: false,
         multipartFailureFinalEnabled: false,
       })
-      expect(update.$set.envUpdatedAt).toBeInstanceOf(Date)
+      expect(row.envUpdatedAt).toBeInstanceOf(Date)
       expect(errorSpy).not.toHaveBeenCalled()
 
       await jest.advanceTimersByTimeAsync(APP_CONFIG_REFRESH_MS * 3)
-      expect(model.updateOne).toHaveBeenCalledTimes(1)
+      expect(model.upsert).toHaveBeenCalledTimes(1)
     })
 
     it('warns once per invalid env var, with the name only', async () => {
       process.env.PERIODIC_JOB_MINUTES = '60'
       process.env.UPDATE_ROLLOUT_PERCENT = '101'
-      process.env.APP_NOTICE_JSON = '{"id":"private-words","text":"private words"}'
+      process.env.APP_NOTICE_JSON =
+        '{"id":"private-words","text":"private words"}'
 
       await provider.start()
       await jest.advanceTimersByTimeAsync(0)
@@ -349,14 +344,16 @@ describe('AppConfigProvider', () => {
         'Env var APP_NOTICE_JSON is set but invalid, so it is ignored',
       ])
       expect(warnings.join(' ')).not.toContain('private')
-      expect(model.updateOne.mock.calls[0][1].$set.env).toEqual({ periodicJobMinutes: 60 })
+      expect(model.upsert.mock.calls[0][0].env).toEqual({
+        periodicJobMinutes: 60,
+      })
     })
 
     it('writes an empty object when no env var is set, so stale keys go', async () => {
       await provider.start()
       await jest.advanceTimersByTimeAsync(0)
 
-      expect(model.updateOne.mock.calls[0][1].$set.env).toEqual({})
+      expect(model.upsert.mock.calls[0][0].env).toEqual({})
     })
 
     it('never reads the env snapshot back', async () => {
@@ -390,7 +387,7 @@ describe('AppConfigProvider', () => {
       write.mockImplementationOnce(() => new Promise(() => undefined))
 
       provider = await appConfigProviderFactory.useFactory(model)
-      expect(model.updateOne).toHaveBeenCalledTimes(1)
+      expect(model.upsert).toHaveBeenCalledTimes(1)
       expect(errorSpy).not.toHaveBeenCalled()
 
       await jest.advanceTimersByTimeAsync(APP_CONFIG_WRITE_TIMEOUT_MS)
@@ -405,7 +402,7 @@ describe('AppConfigProvider', () => {
       await provider.start()
       await jest.advanceTimersByTimeAsync(APP_CONFIG_REFRESH_MS)
 
-      expect(model.updateOne).not.toHaveBeenCalled()
+      expect(model.upsert).not.toHaveBeenCalled()
       expect(resolveSetting('periodicJobMinutes')).toBe(60)
     })
   })
