@@ -1,638 +1,245 @@
 <p align="center">
-  <a href="https://textbee.dev?ref=gh-readme">
-    <img src=".github/assets/logo.png" alt="textbee logo" width="96" height="96">
+  <a href="https://app.webecotech.com">
+    <img src=".github/assets/logo.png" alt="ecoTEXT logo" width="96" height="96">
   </a>
 </p>
 
-<h1 align="center">textbee: open-source Android SMS gateway</h1>
+<h1 align="center">ecoTEXT — MySQL SMS Gateway</h1>
 
 <p align="center">
-  Turn an Android phone into an SMS API. Send and receive text messages from your apps, scripts, and AI agents over REST, webhooks, and MCP.<br>
-  No Twilio account, no rented number, no per-message fees. Self-host it or use the free hosted plan.
+  <b>100% MySQL. No MongoDB. No Redis.</b><br>
+  Turn an Android phone into an SMS API. Send and receive messages from your apps, scripts and services through a plain REST API — self-hosted, on your own SIM and carrier plan.
 </p>
 
 <p align="center">
-  <a href="https://textbee.dev?ref=gh-readme"><b>Website</b></a> ·
-  <a href="https://textbee.dev/docs?ref=gh-readme"><b>Docs</b></a> ·
-  <a href="https://textbee.dev/docs/api-reference?ref=gh-readme"><b>API reference</b></a> ·
-  <a href="https://textbee.dev/download?ref=gh-readme"><b>Download the app</b></a> ·
-  <a href="https://textbee.dev/discord"><b>Discord</b></a> ·
-  <a href="#self-hosting"><b>Self-host</b></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/database-MySQL%208%2B-00758f" alt="MySQL 8+">
+  <img src="https://img.shields.io/badge/cache%20%2F%20queue-none%20%E2%80%94%20MySQL-10b981" alt="No Redis">
+  <img src="https://img.shields.io/badge/node-24%2B-339933" alt="Node 24+">
+  <img src="https://img.shields.io/badge/Android-Kotlin-3ddc84" alt="Android Kotlin">
 </p>
 
-<p align="center">
-  <a href="https://github.com/textbee/textbee"><img src="https://img.shields.io/github/stars/textbee/textbee?style=flat&logo=github&color=f97316" alt="GitHub stars"></a>
-  <a href="https://github.com/textbee/textbee/releases"><img src="https://img.shields.io/github/v/release/textbee/textbee?style=flat&color=f97316" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/textbee/textbee?style=flat" alt="AGPLv3 license"></a>
-  <a href="https://github.com/textbee/textbee/actions/workflows/api.yaml"><img src="https://github.com/textbee/textbee/actions/workflows/api.yaml/badge.svg" alt="API build"></a>
-  <a href="https://github.com/textbee/textbee/actions/workflows/web.yaml"><img src="https://github.com/textbee/textbee/actions/workflows/web.yaml/badge.svg" alt="Web build"></a>
-  <a href="https://github.com/textbee/textbee/actions/workflows/android.yaml"><img src="https://github.com/textbee/textbee/actions/workflows/android.yaml/badge.svg" alt="Android build"></a>
-  <a href="https://www.npmjs.com/package/@textbee/sdk"><img src="https://img.shields.io/npm/v/@textbee/sdk?style=flat&label=%40textbee%2Fsdk&logo=npm" alt="npm: @textbee/sdk"></a>
-  <a href="https://pypi.org/project/textbee/"><img src="https://img.shields.io/pypi/v/textbee?style=flat&label=pypi%3A%20textbee&logo=pypi&logoColor=white" alt="PyPI: textbee"></a>
-  <a href="https://textbee.dev/discord"><img src="https://img.shields.io/discord/1236287182940016723?style=flat&label=Discord&logo=discord&logoColor=white" alt="Discord"></a>
-</p>
+---
 
-<p align="center">
-  <a href="https://textbee.dev/dashboard?ref=gh-readme">
-    <img src=".github/assets/dashboard-overview.png" alt="textbee web dashboard: devices, API keys, usage, and webhooks for your Android SMS gateway" width="900">
-  </a>
-</p>
+## This fork is MySQL-only
 
-## What is textbee?
+> **MongoDB and Redis have been removed completely.**
+>
+> This is a fork of [textbee](https://github.com/textbee/textbee) whose entire data layer was rewritten for **MySQL 8+**. There is no Mongo driver, no Mongoose model, no Redis client and no BullMQ worker anywhere in the tree. Queues, distributed locks, counters and background jobs all run on MySQL itself.
 
-textbee is a free, open-source **SMS gateway** that uses an Android phone and its SIM card to send and receive SMS. Your code talks to a REST API, the API pushes each message to the phone, and the phone sends it over the carrier network. Incoming messages flow back to you through the API, the web dashboard, or webhooks.
+| Concern | Upstream textbee | This fork |
+| --- | --- | --- |
+| Primary database | MongoDB + Mongoose | **MySQL 8+ + TypeORM** |
+| Schema management | Mongoose models | **7 SQL migrations** (`api/src/database/migrations`) |
+| Job queue | Redis + BullMQ | **`background_jobs` MySQL table** with `locked_until` claims |
+| Distributed locks | Redis | **MySQL `GET_LOCK()` / `RELEASE_LOCK()`** |
+| Scheduled jobs | Redis queue | **`@nestjs/schedule` cron sweeps** |
+| Docker services | MongoDB, Redis, API, Web | **MySQL, API, Web — that's it** |
+| API contract | `/api/v1` | **unchanged** — web and Android clients keep working |
 
-It is a drop-in **Twilio alternative** for OTP codes, alerts, reminders, and two-way SMS, at the cost of your carrier plan. Over 40,000 developers and businesses use it, and the whole stack is in this repository: the NestJS API, the Next.js dashboard, and the Kotlin Android app. textbee is built and maintained by [Nuver Labs](https://nuverlabs.com/?utm_source=textbee&utm_medium=github&utm_campaign=readme), a small software studio.
+Everything that used to be a cache lookup or a queue push is now a MySQL row. That is the whole point of this fork: **one database to back up, host and monitor.**
 
-## Table of contents
+### What changed in detail
 
-- [Why textbee?](#why-textbee)
-- [Features](#features)
-- [Quick start](#quick-start)
-- [Send an SMS](#send-an-sms)
-- [Receive SMS](#receive-sms)
-- [Webhooks](#webhooks)
-- [Use with AI agents (MCP)](#use-with-ai-agents-mcp)
-- [SDKs and integrations](#sdks-and-integrations)
-- [Use cases](#use-cases)
-- [Screenshots](#screenshots)
-- [Stay up to date](#stay-up-to-date)
-- [Self-hosting](#self-hosting)
-- [Architecture](#architecture)
-- [FAQ](#faq)
-- [Contributing](#contributing)
-- [Community and support](#community-and-support)
-- [Who builds textbee](#who-builds-textbee)
-- [Security](#security)
-- [License](#license)
+- **Datalayer** — MongoDB collections replaced by TypeORM entities with explicit `snake_case` column mappings (`api/src/database/entities/*`, `api/src/billing/billing.entity.ts`, `api/src/webhook/webhook.entity.ts`).
+- **Migrations** — plain SQL migrations, run with TypeORM; `synchronize` is always off.
+- **Queue** — `BackgroundQueueModule` polls the `background_jobs` table and claims work with `locked_until`, so multiple Node workers can share it without Redis.
+- **Locks** — `MysqlAdvisoryLockService` uses MySQL named locks for cron jobs and one-shot tasks.
+- **Mongoose removed** — every `*.schema.ts` file and the `schema-paths` helpers are gone.
+- **UTC timestamps** — `UtcTimestampSubscriber` writes `created_at` / `updated_at` from Node in UTC, so timestamps stay correct even when the MySQL server runs in a non-UTC time zone.
+- **Admin module** — plan CRUD, per-user plan activation, user creation and admin-issued API keys (`/api/v1/admin/*`).
+- **Bot verification is optional** — Cloudflare Turnstile is disabled when its keys are unset, on both the API and the web app.
+- **Standalone web build** — `output: 'standalone'` with `images.unoptimized`, so the dashboard can be deployed to plain shared hosting without a native image binary.
 
-## Why textbee?
+---
 
-| | textbee | Twilio and similar SMS APIs |
-|---|---|---|
-| **Cost per SMS** | Your carrier plan, often free or unlimited | Per-message fee plus a monthly number fee |
-| **Sender number** | Your own SIM. Recipients see a real local number | Rented number, often flagged as unknown |
-| **Setup** | About 2 minutes: install the app, scan a QR code | Account approval, compliance forms, number registration |
-| **Receive SMS** | Yes, on the same SIM | Yes, on the rented number |
-| **Self-hostable** | Yes, full control over your data | No |
-| **Open source** | Yes, AGPLv3 | No |
-| **Works with AI agents** | Yes, official MCP server | Third-party only |
+## What is in this repository
+
+| Path | What it is |
+| --- | --- |
+| `api/` | NestJS REST API, TypeORM, MySQL, FCM push, webhooks, billing |
+| `web/` | Next.js dashboard (App Router, NextAuth) |
+| `android/` | Kotlin Android app that sends and receives the SMS |
+| `docker-compose.yaml` | MySQL + API + Web, nothing else |
 
 ## Features
 
-**Send**
-- Send SMS from a REST API, the web dashboard, or the official [JavaScript](https://github.com/textbee/textbee-js) and [Python](https://github.com/textbee/textbee-python) SDKs
-- Bulk SMS with a CSV upload, paced to stay within carrier limits
-- Scheduled messages up to 72 hours ahead
-- Multi-device and multi-SIM: pick the phone and the SIM per message
-- Delivery status for every message: `pending`, `dispatched`, `sent`, `delivered`, `failed`
+- Send SMS and bulk SMS through REST (`POST /api/v1/gateway/send-sms`)
+- Receive SMS, forwarded to the API, the dashboard and webhooks
+- Multiple devices per account, each with its own SIMs and limits
+- API keys with revoke / rename / delete, plus key-level device scoping
+- Signed webhook subscriptions with retries and delivery history
+- Plans with daily, monthly, bulk, device and webhook limits
+- Email verification, password reset, Google sign-in
+- Admin panel for plans, users and API keys
+- Optional Polar billing and Cloudflare Turnstile
 
-**Receive**
-- Receive SMS on the phone and read them from the API or dashboard
-- Account-level message history: one call covers every device
-- SMS filters on the phone: forward only the messages you need, with allow or block rules on sender and text
-
-**Integrate**
-- Webhooks for received messages and delivery reports, signed with HMAC-SHA256
-- Official [MCP server](https://github.com/textbee/textbee-mcp) for Claude, Cursor, and other AI agents
-- Guides for n8n, Zapier, Make, Home Assistant, Node-RED, Google Sheets, Slack, Shopify, WooCommerce, and GoHighLevel
-
-**Operate**
-- API keys with per-key revocation
-- Web dashboard for devices, usage, history, and webhooks
-- Self-host with Docker Compose, or use the hosted service at [textbee.dev](https://textbee.dev?ref=gh-readme)
+---
 
 ## Quick start
 
-You need an Android phone (Android 7.0 or newer) with a SIM card. The app is distributed as an APK from [textbee.dev/download](https://textbee.dev/download?ref=gh-readme), not through the Play Store.
-
-1. Create an account at [textbee.dev](https://textbee.dev?ref=gh-readme).
-2. Install the Android app from [textbee.dev/download](https://textbee.dev/download?ref=gh-readme) and grant it the SMS permissions.
-3. In the [dashboard](https://textbee.dev/dashboard?ref=gh-readme), click **Add device** and scan the QR code with the app. This creates an API key and registers the phone.
-4. Send your first message from the dashboard, or from your code as shown below.
-
-That is the whole setup. The [getting started guide](https://textbee.dev/docs/getting-started?ref=gh-readme) covers each step with screenshots.
-
-If textbee saves you money or time, [star the repo](https://github.com/textbee/textbee). It helps other developers find it.
-
-## Send an SMS
-
-One request. Messages go out through your default device, or the enabled device with the most recent heartbeat. Pass `deviceId` to pick a phone, `simSubscriptionId` to pick a SIM, or `scheduledAt` to send later.
+### Docker (recommended)
 
 ```bash
-curl -X POST "https://api.textbee.dev/api/v1/gateway/send-sms" \
-  -H "x-api-key: YOUR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "recipients": ["+12025550123"],
-    "message": "Your verification code is 481920. It expires in 10 minutes."
-  }'
+cp api/.env.example api/.env      # set MYSQL_* and JWT_SECRET at minimum
+docker compose up --build
 ```
 
-<details>
-<summary><b>JavaScript / TypeScript</b> (official SDK)</summary>
+That starts **MySQL 8**, the **API** on `http://localhost:3001` and the **web dashboard** on `http://localhost:3000`. The API container runs the migrations before it boots.
 
-```bash
-npm install @textbee/sdk
-```
+### Manual
 
-```js
-import { Textbee } from '@textbee/sdk'
+Requirements: **Node 24+**, **pnpm 9+**, **MySQL 8+**.
 
-const textbee = new Textbee({ apiKey: process.env.TEXTBEE_API_KEY })
-
-await textbee.sendSms({
-  recipients: ['+12025550123'],
-  message: 'Your verification code is 481920. It expires in 10 minutes.',
-})
-```
-
-Zero dependencies, typed, runs on Node 18+, Bun, Deno, Cloudflare Workers, and Vercel Edge. See [textbee/textbee-js](https://github.com/textbee/textbee-js).
-
-</details>
-
-<details>
-<summary><b>Node.js</b> (fetch, no SDK)</summary>
-
-```js
-await fetch('https://api.textbee.dev/api/v1/gateway/send-sms', {
-  method: 'POST',
-  headers: {
-    'x-api-key': process.env.TEXTBEE_API_KEY,
-    'Content-Type': 'application/json',
-  },
-  body: JSON.stringify({
-    recipients: ['+12025550123'],
-    message: 'Your verification code is 481920. It expires in 10 minutes.',
-  }),
-})
-```
-
-</details>
-
-<details>
-<summary><b>Python</b> (official SDK)</summary>
-
-```bash
-pip install textbee
-```
-
-```python
-import os
-
-from textbee import Textbee
-
-textbee = Textbee(api_key=os.environ["TEXTBEE_API_KEY"])
-
-textbee.send_sms(
-    recipients=["+12025550123"],
-    message="Your verification code is 481920. It expires in 10 minutes.",
-)
-```
-
-Zero dependencies, typed, runs on Python 3.9+. See [textbee/textbee-python](https://github.com/textbee/textbee-python).
-
-</details>
-
-<details>
-<summary><b>Python</b> (requests, no SDK)</summary>
-
-```python
-import requests
-
-requests.post(
-    "https://api.textbee.dev/api/v1/gateway/send-sms",
-    json={
-        "recipients": ["+12025550123"],
-        "message": "Your verification code is 481920. It expires in 10 minutes.",
-    },
-    headers={"x-api-key": "YOUR_API_KEY"},
-)
-```
-
-</details>
-
-<details>
-<summary><b>PHP</b></summary>
-
-```php
-$ch = curl_init('https://api.textbee.dev/api/v1/gateway/send-sms');
-curl_setopt_array($ch, [
-    CURLOPT_POST => true,
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_HTTPHEADER => ['x-api-key: YOUR_API_KEY', 'Content-Type: application/json'],
-    CURLOPT_POSTFIELDS => json_encode([
-        'recipients' => ['+12025550123'],
-        'message' => 'Your verification code is 481920. It expires in 10 minutes.',
-    ]),
-]);
-$response = curl_exec($ch);
-```
-
-</details>
-
-<details>
-<summary><b>Go</b></summary>
-
-```go
-body := strings.NewReader(`{"recipients":["+12025550123"],"message":"Your verification code is 481920. It expires in 10 minutes."}`)
-req, _ := http.NewRequest("POST", "https://api.textbee.dev/api/v1/gateway/send-sms", body)
-req.Header.Set("x-api-key", os.Getenv("TEXTBEE_API_KEY"))
-req.Header.Set("Content-Type", "application/json")
-resp, err := http.DefaultClient.Do(req)
-```
-
-</details>
-
-Every endpoint, field, and error code is in the [API reference](https://textbee.dev/docs/api-reference?ref=gh-readme). The API also serves an interactive OpenAPI (Swagger) page at [api.textbee.dev](https://api.textbee.dev).
-
-## Receive SMS
-
-Turn on **Receive SMS** in the Android app. Incoming messages are then available from the API, the dashboard, and webhooks. History is account-level, so one call covers every device.
-
-```bash
-curl "https://api.textbee.dev/api/v1/gateway/messages?direction=received" \
-  -H "x-api-key: YOUR_API_KEY"
-```
-
-```js
-const messages = await textbee.getMessages({ direction: 'received' })
-```
-
-```python
-messages = textbee.get_messages(direction="received")
-```
-
-Read the [receiving SMS guide](https://textbee.dev/docs/receiving-sms?ref=gh-readme) for pagination, filters, and SIM details.
-
-## Webhooks
-
-Get events on your server the moment they happen. Create a subscription in the dashboard or through the API, then handle these events:
-
-| Event | When it fires |
-|---|---|
-| `MESSAGE_RECEIVED` | The phone received an SMS |
-| `MESSAGE_SENT` | The carrier accepted an outgoing SMS |
-| `MESSAGE_DELIVERED` | The recipient's handset confirmed delivery |
-| `MESSAGE_FAILED` | The message could not be sent |
-| `SMS_STATUS_UPDATED` | Any status change on an outgoing message |
-
-Every delivery carries an `X-Signature` header: the HMAC-SHA256 of the raw body, keyed with the subscription's signing secret. Verify it before you trust the payload.
-
-```js
-import { verifyWebhookSignature } from '@textbee/sdk'
-
-app.post('/webhooks/textbee', express.raw({ type: 'application/json' }), async (req, res) => {
-  const valid = await verifyWebhookSignature({
-    payload: req.body.toString('utf8'),
-    signature: req.get('x-signature'),
-    signingSecret: process.env.TEXTBEE_WEBHOOK_SECRET,
-  })
-  if (!valid) return res.sendStatus(401)
-
-  const event = JSON.parse(req.body.toString('utf8'))
-  res.sendStatus(200)
-})
-```
-
-<details>
-<summary><b>Python</b> (Flask)</summary>
-
-```python
-import json
-import os
-
-from flask import Flask, request
-from textbee import verify_webhook_signature
-
-app = Flask(__name__)
-
-
-@app.post("/webhooks/textbee")
-def textbee_webhook():
-    valid = verify_webhook_signature(
-        payload=request.get_data(),
-        signature=request.headers.get("X-Signature"),
-        signing_secret=os.environ["TEXTBEE_WEBHOOK_SECRET"],
-    )
-    if not valid:
-        return "", 401
-
-    event = json.loads(request.get_data())
-    return "", 200
-```
-
-</details>
-
-Retries, pauses, and the full payload shape are in the [webhooks docs](https://textbee.dev/docs/webhooks?ref=gh-readme).
-
-## Use with AI agents (MCP)
-
-The official [textbee MCP server](https://github.com/textbee/textbee-mcp) gives Claude, Cursor, and any MCP-compatible client a phone number. Three tools: `send_sms` (one or many recipients), `get_messages` (read replies and verification codes, check delivery status), and `list_devices`. Plan limits apply server-side like any other send.
-
-**claude.ai, Claude Desktop, and the Claude mobile apps** (nothing to install; the Free plan allows one custom connector):
-
-1. In claude.ai or Claude Desktop, open **Customize**, then **Connectors**, then **+ Add** and **Add custom connector**.
-2. Enter the name `textbee` and the URL `https://mcp.textbee.dev/mcp`, then click **Continue** twice.
-3. Choose **Sign in now**, leave the OAuth client on the recommended option, and click **Add**.
-4. Paste your API key on the textbee sign-in page and click **Connect**.
-
-The mobile apps use connectors added on the web or desktop. On Team and Enterprise plans, an owner adds the connector for the organization first.
-
-**Claude Code:**
-
-```bash
-# Hosted: run /mcp afterwards and choose Authenticate to sign in with your API key
-claude mcp add --transport http -s user textbee https://mcp.textbee.dev/mcp
-
-# Or local: the key stays on your machine
-claude mcp add textbee -s user -e TEXTBEE_API_KEY=YOUR_API_KEY -- npx -y @textbee/mcp
-```
-
-**Cursor and other MCP clients** (local server, the key stays on your machine):
-
-```json
-{
-  "mcpServers": {
-    "textbee": {
-      "command": "npx",
-      "args": ["-y", "@textbee/mcp"],
-      "env": { "TEXTBEE_API_KEY": "YOUR_API_KEY" }
-    }
-  }
-}
-```
-
-With the hosted connector, textbee checks your key and does not store it. Self-hosted instances use the local server with `TEXTBEE_BASE_URL`. Full setup at [textbee.dev/mcp](https://textbee.dev/mcp?ref=gh-readme) and the [MCP docs](https://textbee.dev/docs/agents/mcp?ref=gh-readme).
-
-## SDKs and integrations
-
-| | What it is | Where |
-|---|---|---|
-| **JavaScript SDK** | `@textbee/sdk`: typed client, message iteration, webhook verification, segment counting | [textbee/textbee-js](https://github.com/textbee/textbee-js) · [npm](https://www.npmjs.com/package/@textbee/sdk) |
-| **Python SDK** | `textbee`: the same client for Python 3.9+, with zero dependencies | [textbee/textbee-python](https://github.com/textbee/textbee-python) · [PyPI](https://pypi.org/project/textbee/) |
-| **MCP server** | `@textbee/mcp`: send and read SMS from any MCP client, hosted or local | [textbee/textbee-mcp](https://github.com/textbee/textbee-mcp) · [npm](https://www.npmjs.com/package/@textbee/mcp) |
-| **REST API** | Any language with an HTTP client | [API reference](https://textbee.dev/docs/api-reference?ref=gh-readme) |
-
-Step-by-step guides for no-code and automation tools:
-
-[n8n](https://textbee.dev/integrations/n8n?ref=gh-readme) · [Zapier](https://textbee.dev/integrations/zapier?ref=gh-readme) · [Make](https://textbee.dev/integrations/make?ref=gh-readme) · [Home Assistant](https://textbee.dev/integrations/home-assistant?ref=gh-readme) · [Node-RED](https://textbee.dev/integrations/node-red?ref=gh-readme) · [Google Sheets](https://textbee.dev/integrations/google-sheets?ref=gh-readme) · [Slack](https://textbee.dev/integrations/slack?ref=gh-readme) · [Shopify](https://textbee.dev/integrations/shopify?ref=gh-readme) · [WooCommerce](https://textbee.dev/integrations/woocommerce?ref=gh-readme) · [GoHighLevel](https://textbee.dev/integrations/gohighlevel?ref=gh-readme)
-
-## Use cases
-
-- **OTP and 2FA codes**: verification SMS from a local number your users recognize
-- **Order and appointment notifications**: confirmations, reminders, and shipping updates from your own number
-- **Alerts and monitoring**: server, cron, uptime, and home automation alerts that reach you even when push notifications do not
-- **Two-way SMS**: reply handling, keyword opt-ins, and support conversations through webhooks
-- **Lead follow-up and form-to-SMS**: text back a lead the moment a form is submitted
-- **Bulk announcements**: CSV upload to a contact list, paced to respect carrier limits
-- **AI agents**: let an agent send a text and read the reply
-
-## Screenshots
-
-<details>
-<summary><b>Web dashboard and Android app</b></summary>
-
-<p align="center">
-  <img src=".github/assets/send-sms.png" alt="Send SMS from the textbee web dashboard" width="800">
-</p>
-<p align="center">
-  <img src=".github/assets/message-history.png" alt="SMS message history across all devices" width="800">
-</p>
-<p align="center">
-  <img src=".github/assets/bulk-send.png" alt="Bulk SMS send from a CSV file" width="800">
-</p>
-<p align="center">
-  <img src=".github/assets/webhooks.png" alt="Webhook subscriptions for incoming SMS and delivery reports" width="800">
-</p>
-<p align="center">
-  <img src=".github/assets/app-dashboard.png" alt="textbee Android app dashboard" width="300">
-</p>
-
-</details>
-
-## Stay up to date
-
-textbee ships new features and fixes every few weeks across the API, the dashboard, and the Android app.
-
-- **[Changelog](https://textbee.dev/changelog?ref=gh-readme)**: every user-facing change, newest first. Check it before you update the Android app or when an API field looks new.
-- **[Blog](https://textbee.dev/blog?ref=gh-readme)**: guides and tutorials on SMS automation, OTP delivery, webhooks, self-hosting, and connecting textbee to tools like n8n, Zapier, and Home Assistant.
-- **[GitHub releases](https://github.com/textbee/textbee/releases)**: tagged versions of this repository. Watch the repo to get notified.
-
-## Self-hosting
-
-textbee is fully self-hostable. You run the API, the web dashboard, and MySQL. You create a Firebase project for push messages, and you build the Android app for your own domain. All messages and account data stay in your database.
-
-The complete guide, with every environment variable explained, is at [textbee.dev/docs/self-hosting](https://textbee.dev/docs/self-hosting?ref=gh-readme). The short version is below.
-
-### What you need
-
-- A server with Docker, or with Node.js 24.15 or newer, `pnpm`, `pm2`, and MySQL
-- A domain with HTTPS. The phone and your code reach the API over the internet
-- A [Firebase](https://firebase.google.com) project with Cloud Messaging enabled: a service account key for the API and a `google-services.json` for the Android app
-- An SMTP account for verification emails and notices
-- Android Studio or the Android SDK to build the app
-
-### Run with Docker Compose
-
-```bash
-git clone https://github.com/textbee/textbee.git
-cd textbee
-cp api/.env.example api/.env
-cp web/.env.example web/.env
-```
-
-Fill in both `.env` files. The ones that matter first:
-
-| File | Variable | Value |
-|---|---|---|
-| `api/.env` | `MYSQL_URL` | Set the connection string for your MySQL database |
-| `api/.env` | `JWT_SECRET` | A long random string |
-| `api/.env` | `FRONTEND_URL` | The public URL of your dashboard |
-| `api/.env` | `FIREBASE_*` | Fields from your Firebase service account JSON |
-| `api/.env` | `MAIL_*`, `ADMIN_EMAIL` | Your SMTP server |
-| `api/.env` | `USE_SMS_QUEUE` | `true` to run sends through the MySQL job queue. Scheduled messages need it |
-| `web/.env` | `NEXT_PUBLIC_API_BASE_URL` | Your API URL with `/api/v1` |
-| `web/.env` | `NEXTAUTH_SECRET`, `NEXTAUTH_URL` | A long random string and the public dashboard URL |
-
-Then start everything:
-
-```bash
-docker compose up -d
-```
-
-This builds the API and web images from source, runs the schema migrations once, and starts the services with MySQL. The dashboard listens on port 3000 and the API on port 3001. Stop with `docker compose down`.
-
-No data import is performed on startup. A new installation creates its schema and default Free plan by running the API database migrations.
-
-### Run without Docker
-
-<details>
-<summary><b>API, web, and VPS setup</b></summary>
-
-**API** (`api/`):
+**API**
 
 ```bash
 cd api
-cp .env.example .env   # then fill it in
+cp .env.example .env              # MYSQL_URL, JWT_SECRET, FIREBASE_*
 pnpm install
-pnpm build
-pm2 start dist/main.js --name textbee-api
+pnpm db:migrate                   # build + run every SQL migration
+pnpm start:dev
 ```
 
-**Web** (`web/`):
+**Web**
 
 ```bash
 cd web
-cp .env.example .env   # then fill it in
+cp .env.example .env.local        # NEXT_PUBLIC_API_BASE_URL, NEXTAUTH_*
 pnpm install
-pnpm build
-pm2 start pnpm --name textbee-web -- start
+pnpm dev
 ```
 
-**Reverse proxy**: put both behind HTTPS. Example [Caddy](https://caddyserver.com) config:
+> `NEXT_PUBLIC_*` values are compiled into the browser bundle. Changing them in a server `.env` after a build has no effect — rebuild the web app.
 
+### Database
+
+The only database setting the API needs is:
+
+```env
+MYSQL_URL=mysql://user:password@host:3306/database
 ```
-sms.example.com {
-    reverse_proxy /api/* localhost:3001
-    reverse_proxy /* localhost:3000
-}
+
+Migrations live in `api/src/database/migrations`:
+
+```text
+CreateUsersTable
+CreateBackgroundJobsTable
+CreateEmailCorrectionAttemptsTable
+CreateAuthTables
+CreateMailSupportNotificationsTables
+CreateBillingAndWebhookTables
+CreateGatewayTables
 ```
 
-The API persists application data and background jobs in MySQL.
+Run them with `pnpm db:migrate` (builds first) or `pnpm db:migrate:prod` (uses the existing `dist`).
 
-</details>
+---
 
-### Build the Android app
+## Send an SMS
 
-The app must point at your domain and your Firebase project.
+```bash
+curl -X POST "https://api.example.com/api/v1/gateway/send-sms" \
+  -H "x-api-key: txb_your_api_key" \
+  -H "Content-Type: application/json" \
+  -d '{"recipients":["+8801700000000"],"message":"Hello from ecoTEXT"}'
+```
 
-1. Place your `google-services.json` in `android/app/`.
-2. Replace every occurrence of `textbee.dev` in the Android project with your own domain.
-3. Build:
+The API pushes the message to the paired Android device with FCM; the phone sends it over the carrier network. Delivery reports and incoming SMS flow back through the same API and webhooks.
 
-   ```bash
-   cd android
-   ./gradlew assembleRelease
-   ```
+---
 
-Install the APK on the phone, then register it from your dashboard the same way as on the hosted service.
+## Admin panel
+
+Sign in, then open:
+
+```text
+https://your-dashboard.example.com/dashboard/admin
+```
+
+The admin area can:
+
+- create, edit, activate and delete **plans** (limits and prices in cents)
+- **assign or remove** a plan for any account
+- **create accounts** with name, email, password, role and optional plan
+- **issue an API key for any user** and see the full key once
+
+Promote an account to admin:
+
+```sql
+UPDATE users SET role = 'ADMIN' WHERE email = 'you@example.com';
+```
+
+Then sign out and back in. The **Admin** link appears in the sidebar only for `ADMIN` accounts.
+
+### Admin API
+
+```text
+GET    /api/v1/admin/plans
+POST   /api/v1/admin/plans
+PATCH  /api/v1/admin/plans/:id
+DELETE /api/v1/admin/plans/:id
+
+GET    /api/v1/admin/users
+POST   /api/v1/admin/users
+POST   /api/v1/admin/users/:id/api-keys
+PUT    /api/v1/admin/users/:id/plan
+```
+
+Authenticate with the admin's own `x-api-key` or a bearer JWT.
+
+---
 
 ## Architecture
 
-textbee has three parts: the API, the Android app, and the web dashboard. Your code never talks to the phone directly. It calls the API, and the API uses Firebase Cloud Messaging to push each message to the phone, which sends it over the carrier network through its own SIM.
-
-<p align="center">
-  <img src=".github/assets/architecture.png" alt="textbee architecture: your app calls the textbee API, which pushes messages to the Android app over Firebase Cloud Messaging; the phone sends the SMS over the carrier network and reports status back; webhooks deliver events to your server" width="900">
-</p>
-
-How a message flows:
-
-1. **Your app sends a request** to the REST API, through the JavaScript or Python SDK, or from an AI agent over MCP. The API checks the API key and plan limits, stores the message as `pending`, and picks the device.
-2. **The API queues the send and pushes it to the phone** with Firebase Cloud Messaging. Jobs are stored in MySQL and processed by a per-minute worker. Bulk and scheduled sends are released in paced waves.
-3. **The Android app sends the SMS** over the carrier network from the SIM you chose and reports back each state change: `dispatched`, `sent`, `delivered`, or `failed`.
-4. **Incoming SMS go the other way.** The phone receives a message, the app uploads it to the API, and it appears in your message history.
-5. **Webhooks notify your server.** The API forwards received SMS and SMS status updates to your webhook endpoint. Every delivery is signed with HMAC-SHA256 so you can verify it came from textbee.
-
-The web dashboard is a Next.js app that calls the same API your code does. It is where you register devices, create API keys, send and read messages, and manage webhooks.
-
-| Directory | What it is | Stack |
-|---|---|---|
-| [`api/`](api) | REST API, device registration, send queue, webhooks, billing | NestJS, MySQL, Firebase Cloud Messaging |
-| [`web/`](web) | Dashboard: devices, API keys, messaging, history, webhooks | Next.js, React, Tailwind CSS |
-| [`android/`](android) | The gateway app: sends and receives SMS, reports status | Kotlin, Jetpack Compose, WorkManager |
-| [`docker-compose.yaml`](docker-compose.yaml) | One-command self-hosted stack | Docker |
-
-## FAQ
-
-<details>
-<summary><b>Does my phone need to stay on?</b></summary>
-
-Yes. Messages are sent through the phone, so it needs power, the app, and an internet connection. A spare Android phone on a charger works well as a dedicated gateway. The [keep the phone online guide](https://textbee.dev/docs/troubleshooting/keep-the-phone-online?ref=gh-readme) lists the battery and background settings to change.
-
-</details>
-
-<details>
-<summary><b>Will my carrier block my number for sending too many messages?</b></summary>
-
-Carriers apply their own rate limits and anti-spam rules, which vary by country and plan. Personal and low-volume use is rarely a problem. For higher volume, spread sends across several devices or SIMs and keep rates reasonable. You are responsible for staying within your carrier's terms.
-
-</details>
-
-<details>
-<summary><b>Is it legal to send marketing SMS this way?</b></summary>
-
-SMS marketing is regulated in most countries. textbee is a tool. You are responsible for getting consent and following the laws that apply to you and your recipients.
-
-</details>
-
-<details>
-<summary><b>Can I use more than one phone or SIM?</b></summary>
-
-Yes. Register as many devices as your plan allows and pass `deviceId` to choose the phone. On dual-SIM phones, pass `simSubscriptionId` to choose the SIM. See [choosing a SIM](https://textbee.dev/docs/sending-sms/choosing-a-sim?ref=gh-readme).
-
-</details>
-
-<details>
-<summary><b>Is the app on the Play Store?</b></summary>
-
-No. Download the APK from [textbee.dev/download](https://textbee.dev/download?ref=gh-readme). The app needs SMS permissions that the Play Store restricts for this kind of app.
-
-</details>
-
-<details>
-<summary><b>What does the hosted service cost?</b></summary>
-
-There is a free plan, and paid plans with higher limits and more devices. See [textbee.dev/pricing](https://textbee.dev/pricing?ref=gh-readme). Self-hosting has no plan limits.
-
-</details>
-
-<details>
-<summary><b>Does it work on iPhone?</b></summary>
-
-No. iOS does not let apps send or read SMS on your behalf. The gateway app is Android only. You can still call the API from any device or platform.
-
-</details>
-
-## Contributing
-
-Contributions are welcome: bug fixes, features, docs, and translations. Look for [good first issues](https://github.com/textbee/textbee/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) and [help wanted](https://github.com/textbee/textbee/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) to get started.
-
-1. [Fork](https://github.com/textbee/textbee/fork) the repo and create a branch from `main`.
-2. Make your change with a clear commit message.
-3. Open a pull request against `main` and describe what changed and why.
-
-### Run it locally
-
-```bash
-# API (needs MySQL; migrations run before starting)
-cd api && cp .env.example .env && pnpm install && pnpm db:migrate && pnpm start:dev
-
-# Web dashboard
-cd web && cp .env.example .env && pnpm install && pnpm dev
-
-# Tests
-cd api && pnpm test
-cd web && pnpm test
+```text
+          ┌────────────┐        REST /api/v1        ┌──────────────┐
+  your    │            │ ─────────────────────────► │   NestJS     │
+  code ──►│  Android   │ ◄──── FCM push ─────────── │     API      │
+          │   phone    │                            └──────┬───────┘
+          └────────────┘                                   │
+                │ SMS                                      │ TypeORM
+                ▼                                          ▼
+           carrier network                            ┌──────────────┐
+                                                      │    MySQL 8   │
+          ┌────────────┐        NextAuth / REST      │ jobs, locks, │
+  user ──►│  Next.js   │ ─────────────────────────►  │ data, billing│
+          │ dashboard  │                             └──────────────┘
+          └────────────┘
 ```
 
-Open the Android project in Android Studio from the `android/` folder. It has `dev` and `prod` build variants, described in [android/BUILD_VARIANTS_SETUP.md](android/BUILD_VARIANTS_SETUP.md).
+No Redis between the API and the database, and no Mongo replica set to operate.
 
-## Community and support
+---
 
-- [Discord](https://textbee.dev/discord): questions, help, and announcements
-- [GitHub issues](https://github.com/textbee/textbee/issues/new): bug reports and feature requests
-- [Docs](https://textbee.dev/docs?ref=gh-readme) and [FAQ](https://textbee.dev/docs/faq?ref=gh-readme)
-- Email: [contact@textbee.dev](mailto:contact@textbee.dev)
+## Configuration
 
-## Who builds textbee
+Essential API variables (`api/.env`):
 
-textbee is built and maintained by [Nuver Labs](https://nuverlabs.com/?utm_source=textbee&utm_medium=github&utm_campaign=readme), a small software studio that makes developer tools and AI products. The team also offers [custom development](https://textbee.dev/services?ref=gh-readme): integrations, SMS workflows, and self-hosted setups built on textbee.
+| Variable | Purpose |
+| --- | --- |
+| `MYSQL_URL` | `mysql://user:pass@host:3306/db` — the only required datastore |
+| `JWT_SECRET` | Signs dashboard and API tokens |
+| `FIREBASE_*` | Service account used to push messages to the Android app |
+| `MAIL_*` | Outgoing email for verification and password reset |
+| `CLOUDFLARE_TURNSTILE_SECRET_KEY` | Leave empty to disable bot verification |
+| `POLAR_*` | Optional billing |
 
-## Security
+Essential web variables (`web/.env.local`):
 
-Do not open a public issue for a vulnerability. Email [contact@textbee.dev](mailto:contact@textbee.dev) with the details. See [SECURITY.md](SECURITY.md).
+| Variable | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_API_BASE_URL` | Public API base, e.g. `https://api.example.com/api/v1` |
+| `NEXT_PUBLIC_SITE_URL` | Public dashboard URL |
+| `NEXTAUTH_URL` / `NEXTAUTH_SECRET` | Session signing and callback URL |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Leave empty to hide the Turnstile widget |
 
-## License
+---
 
-textbee is open source under the [GNU Affero General Public License v3.0](LICENSE).
+## Compatibility with upstream textbee
+
+The API surface and JSON response shapes are unchanged, so existing integrations, SDKs and the Android app work as-is. What changed is everything below the API: storage, queues and locks.
+
+## License and attribution
+
+This project is a fork of [textbee](https://github.com/textbee/textbee) by [Nuver Labs](https://nuverlabs.com), licensed under the **GNU Affero General Public License v3.0**. See [LICENSE](LICENSE). If you run a modified version as a network service, the AGPL requires you to publish the corresponding source.
