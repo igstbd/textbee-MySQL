@@ -260,7 +260,7 @@ describe('DeviceList SIM numbers', () => {
 })
 
 const REVOKED_HELP =
-  'Create a new API key. Then open the textbee app on this phone, enter or scan the new key and save it. If you no longer use this phone, delete it.'
+  'Create a new API key. Then open the ecoTEXT app on this phone, enter or scan the new key and save it. If you no longer use this phone, delete it.'
 
 describe('DeviceList revoked API key', () => {
   it('shows the revoked key in place of the status, with help and a way to create a key', () => {

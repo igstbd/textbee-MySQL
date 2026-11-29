@@ -47,7 +47,7 @@ fun WelcomeScreen(
         Spacer(modifier = Modifier.height(32.dp))
 
         Text(
-            text = "textbee",
+            text = "ecoTEXT",
             style = MaterialTheme.typography.headlineLarge,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary
@@ -69,7 +69,7 @@ fun WelcomeScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             listOf(
-                "Create a free account at textbee.dev",
+                "Create a free account at ecotext.dev",
                 "Connect this phone as your SMS gateway",
                 "Send SMS via API from any app or automation"
             ).forEachIndexed { i, step ->
@@ -119,7 +119,7 @@ fun WelcomeScreen(
 
         TextButton(
             onClick = {
-                Links.open(context, "https://app.textbee.dev/register")
+                Links.open(context, "https://app.ecotext.dev/register")
             }
         ) {
             Text(
@@ -132,11 +132,11 @@ fun WelcomeScreen(
 
         TextButton(
             onClick = {
-                Links.open(context, "https://textbee.dev")
+                Links.open(context, "https://ecotext.dev")
             }
         ) {
             Text(
-                text = "textbee.dev",
+                text = "ecoTEXT",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

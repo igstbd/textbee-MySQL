@@ -7,7 +7,7 @@ import {
   WebhookService,
   redactDeliveryUrl,
 } from './webhook.service'
-import { DEVICE_HIDDEN_FIELDS } from '../gateway/schemas/device.schema'
+import { DEVICE_HIDDEN_FIELDS } from '../database/entities/gateway.entity'
 import { WebhookEvent } from './webhook-event.enum'
 
 jest.mock('axios')

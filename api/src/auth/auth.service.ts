@@ -408,7 +408,7 @@ export class AuthService {
       message: 'If email is found you will receive a password reset email',
     }
 
-    // Guards against a non-string reaching the query as a Mongo operator.
+    // Guards against a non-string reaching the query as a filter operator.
     if (typeof email !== 'string') {
       return acceptedResponse
     }
@@ -734,16 +734,18 @@ export class AuthService {
     return `${API_KEY_PREFIX}${body}`
   }
 
-  async generateApiKey(currentUser: UserEntity) {
+  async generateApiKey(currentUser: UserEntity, name?: string) {
     const apiKey = this.generateApiKeyString()
     const hashedApiKey = await bcrypt.hash(apiKey, 10)
 
+    const label = typeof name === 'string' ? name.trim() : ''
     const newApiKey = this.apiKeyRepository.create({
       _id: randomBytes(12).toString('hex'),
       apiKey: apiKey.substr(0, 17) + '*'.repeat(18),
       hashedApiKey,
       hashedApiKeySha256: this.sha256(apiKey),
       user: String(currentUser._id),
+      ...(label ? { name: label.slice(0, 255) } : {}),
     })
 
     await this.apiKeyRepository.save(newApiKey)
@@ -920,7 +922,7 @@ export class AuthService {
 
   async deleteApiKey(apiKeyId: string) {
     // Cast first: the id comes from the route, so it reaches the query as an
-    // ObjectId or not at all.
+    // a database id or not at all.
     const id = /^[a-f\d]{24}$/i.test(apiKeyId) ? apiKeyId.toLowerCase() : null
     const apiKey = id
       ? await this.apiKeyRepository

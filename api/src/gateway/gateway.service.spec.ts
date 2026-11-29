@@ -1,19 +1,23 @@
 import { Test, TestingModule } from '@nestjs/testing'
 import { GatewayService } from './gateway.service'
 import { AuthModule } from '../auth/auth.module'
-import { getModelToken } from '@nestjs/mongoose'
+import { getMetadataArgsStorage } from 'typeorm'
 import { getRepositoryToken } from '@nestjs/typeorm'
-import { DeviceEntity, SmsEntity } from '../database/entities/gateway.entity'
 import {
   DEVICE_HIDDEN_FIELDS,
-  Device,
-  DeviceDocument,
-  DeviceSchema,
-} from './schemas/device.schema'
-import { DeviceTombstone } from './schemas/device-tombstone.schema'
-import { SMS } from './schemas/sms.schema'
-import { SMSBatch } from './schemas/sms-batch.schema'
-import { SMSPartReport } from './schemas/sms-part-report.schema'
+  DeviceEntity,
+  SmsBatchEntity,
+  SmsEntity,
+} from '../database/entities/gateway.entity'
+import { UserEntity } from '../database/entities/user.entity'
+import { createDatabaseId } from '../database/id'
+import {
+  GATEWAY_BATCH_MODEL,
+  GATEWAY_DEVICE_MODEL,
+  GATEWAY_PART_REPORT_MODEL,
+  GATEWAY_SMS_MODEL,
+  GATEWAY_TOMBSTONE_MODEL,
+} from './mysql-model'
 import { AuthService } from '../auth/auth.service'
 import { WebhookService } from '../webhook/webhook.service'
 import { BillingService } from '../billing/billing.service'
@@ -21,8 +25,6 @@ import { EnqueueFailedError, SmsQueueService } from './queue/sms-queue.service'
 import { UsersService } from '../users/users.service'
 import { UserRollupService } from '../users/user-rollup.service'
 import { SmsBatchStatusService } from './sms-batch-status.service'
-import * as mongoose from 'mongoose'
-import { Model, Types } from 'mongoose'
 import { ConfigModule } from '@nestjs/config'
 import { HttpException, HttpStatus } from '@nestjs/common'
 import * as firebaseAdmin from 'firebase-admin'
@@ -36,7 +38,6 @@ import {
 } from './gateway.dto'
 import { decodeCursor } from './cursor'
 import { APP_VERSION_HISTORY_PROJECTION } from './app-version-history'
-import { User } from '../users/schemas/user.schema'
 import { UserRole } from '../users/user-roles.enum'
 import { BatchResponse } from 'firebase-admin/messaging'
 import { planDispatchWaves } from './queue/dispatch-pacing'
@@ -52,10 +53,10 @@ jest.mock('firebase-admin', () => ({
 
 describe('GatewayService', () => {
   let service: GatewayService
-  let deviceModel: Model<DeviceDocument>
-  let deviceTombstoneModel: Model<any>
-  let smsModel: Model<SMS>
-  let smsBatchModel: Model<SMSBatch>
+  let deviceModel: any
+  let deviceTombstoneModel: any
+  let smsModel: any
+  let smsBatchModel: any
   let authService: AuthService
   let webhookService: WebhookService
   let billingService: BillingService
@@ -150,28 +151,34 @@ describe('GatewayService', () => {
     markMilestone: jest.fn().mockResolvedValue(false),
   }
 
+  const deviceColumn = (propertyName: string) =>
+    getMetadataArgsStorage().columns.find(
+      (entry) =>
+        entry.target === DeviceEntity && entry.propertyName === propertyName,
+    )
+
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         GatewayService,
         {
-          provide: getModelToken(Device.name),
+          provide: GATEWAY_DEVICE_MODEL,
           useValue: mockDeviceModel,
         },
         {
-          provide: getModelToken(DeviceTombstone.name),
+          provide: GATEWAY_TOMBSTONE_MODEL,
           useValue: mockDeviceTombstoneModel,
         },
         {
-          provide: getModelToken(SMS.name),
+          provide: GATEWAY_SMS_MODEL,
           useValue: mockSmsModel,
         },
         {
-          provide: getModelToken(SMSBatch.name),
+          provide: GATEWAY_BATCH_MODEL,
           useValue: mockSmsBatchModel,
         },
         {
-          provide: getModelToken(SMSPartReport.name),
+          provide: GATEWAY_PART_REPORT_MODEL,
           useValue: mockSmsPartReportModel,
         },
         {
@@ -215,12 +222,10 @@ describe('GatewayService', () => {
     }).compile()
 
     service = module.get<GatewayService>(GatewayService)
-    deviceModel = module.get<Model<DeviceDocument>>(getModelToken(Device.name))
-    deviceTombstoneModel = module.get<Model<any>>(
-      getModelToken(DeviceTombstone.name),
-    )
-    smsModel = module.get<Model<SMS>>(getModelToken(SMS.name))
-    smsBatchModel = module.get<Model<SMSBatch>>(getModelToken(SMSBatch.name))
+    deviceModel = module.get(GATEWAY_DEVICE_MODEL)
+    deviceTombstoneModel = module.get(GATEWAY_TOMBSTONE_MODEL)
+    smsModel = module.get(GATEWAY_SMS_MODEL)
+    smsBatchModel = module.get(GATEWAY_BATCH_MODEL)
     authService = module.get<AuthService>(AuthService)
     webhookService = module.get<WebhookService>(WebhookService)
     billingService = module.get<BillingService>(BillingService)
@@ -243,7 +248,7 @@ describe('GatewayService', () => {
       role: 'user',
       createdAt: new Date(),
       updatedAt: new Date(),
-    } as unknown as User
+    } as unknown as UserEntity
 
     const mockDeviceInput: RegisterDeviceInputDTO = {
       model: 'Pixel 6',
@@ -602,7 +607,7 @@ describe('GatewayService', () => {
     })
 
     it('records the API key a new device registered with', async () => {
-      const apiKeyId = new Types.ObjectId()
+      const apiKeyId = createDatabaseId()
       mockDeviceModel.findOne.mockResolvedValue(null)
       mockBillingService.getUserLimits.mockResolvedValue({ deviceLimit: -1 })
       mockDeviceModel.countDocuments.mockResolvedValue(1)
@@ -615,7 +620,7 @@ describe('GatewayService', () => {
     })
 
     it('records the API key in the update write when an old build registers again', async () => {
-      const apiKeyId = new Types.ObjectId()
+      const apiKeyId = createDatabaseId()
       mockDeviceModel.findOne.mockResolvedValue(mockDevice)
       mockDeviceModel.findById.mockResolvedValue(mockDevice)
       mockDeviceModel.findByIdAndUpdate.mockResolvedValue(mockDevice)
@@ -669,18 +674,31 @@ describe('GatewayService', () => {
       role: 'user',
       createdAt: new Date(),
       updatedAt: new Date(),
-    } as unknown as User
+    } as unknown as UserEntity
 
-    const DeviceModel = mongoose.model(
-      'GatewayServiceDeviceListSpec',
-      DeviceSchema,
-    )
-    // A stored device as the database returns it
-    const stored = (fields: Record<string, unknown>) =>
-      DeviceModel.hydrate(fields)
+    // A stored device as the database returns it: column defaults applied and
+    // the same JSON transform the entity has.
+    const stored = (fields: Record<string, any>): any => ({
+      _id: createDatabaseId(),
+      enabled: false,
+      isDefault: false,
+      sentSMSCount: 0,
+      receivedSMSCount: 0,
+      heartbeatEnabled: true,
+      heartbeatIntervalMinutes: 30,
+      receiveSMSEnabled: false,
+      smsSendDelaySeconds: 5,
+      ...fields,
+      toJSON() {
+        const result = { ...this } as Record<string, unknown>
+        delete result.toJSON
+        for (const field of DEVICE_HIDDEN_FIELDS) delete result[field]
+        return result
+      },
+    })
     const mockDevices = [
-      stored({ _id: new Types.ObjectId(), model: 'Pixel 6' }),
-      stored({ _id: new Types.ObjectId(), model: 'iPhone 13' }),
+      stored({ _id: createDatabaseId(), model: 'Pixel 6' }),
+      stored({ _id: createDatabaseId(), model: 'iPhone 13' }),
     ]
 
     const findDevices = (devices: any[]) =>
@@ -708,20 +726,20 @@ describe('GatewayService', () => {
     })
 
     it('marks a device whose recorded API key is revoked, without returning the key', async () => {
-      const activeKeyId = new Types.ObjectId()
-      const revokedKeyId = new Types.ObjectId()
+      const activeKeyId = createDatabaseId()
+      const revokedKeyId = createDatabaseId()
       findDevices([
         stored({
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           model: 'Pixel 6',
           apiKey: activeKeyId,
         }),
         stored({
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           model: 'Pixel 7',
           apiKey: revokedKeyId,
         }),
-        stored({ _id: new Types.ObjectId(), model: 'Pixel 8' }),
+        stored({ _id: createDatabaseId(), model: 'Pixel 8' }),
       ])
       mockAuthService.findActiveApiKeyIds.mockResolvedValue(
         new Set([String(activeKeyId)]),
@@ -747,9 +765,9 @@ describe('GatewayService', () => {
     })
 
     it('returns an older stored device with its schema defaults, the same as before plus apiKeyRevoked', async () => {
-      const _id = new Types.ObjectId()
-      const user = new Types.ObjectId()
-      const apiKeyId = new Types.ObjectId()
+      const _id = createDatabaseId()
+      const user = createDatabaseId()
+      const apiKeyId = createDatabaseId()
       findDevices([stored({ _id, user, model: 'Pixel 5', apiKey: apiKeyId })])
       mockAuthService.findActiveApiKeyIds.mockResolvedValue(
         new Set([String(apiKeyId)]),
@@ -775,30 +793,30 @@ describe('GatewayService', () => {
     })
 
     it('keeps the recorded API key out of every default device read and every serialized device', () => {
-      expect(DeviceSchema.path('apiKey').options.select).toBe(false)
+      expect(deviceColumn('apiKey')?.options.select).toBe(false)
 
-      const json = new DeviceModel({
+      const json = stored({
         model: 'Pixel 8',
-        apiKey: new Types.ObjectId(),
+        apiKey: createDatabaseId(),
       }).toJSON()
       expect(json).not.toHaveProperty('apiKey')
       expect(json.model).toBe('Pixel 8')
     })
 
     it('keeps the dispatch backlog fields out of every default device read', () => {
-      expect(DeviceSchema.path('dispatchBusyUntil').options.select).toBe(false)
+      expect(deviceColumn('dispatchBusyUntil')?.options.select).toBe(false)
       expect(
-        DeviceSchema.path('dispatchPriorityBusyUntil').options.select,
+        deviceColumn('dispatchPriorityBusyUntil')?.options.select,
       ).toBe(false)
     })
 
     it('keeps the closed notice ids out of every default device read', () => {
-      expect(DeviceSchema.path('closedNoticeIds').options.select).toBe(false)
+      expect(deviceColumn('closedNoticeIds')?.options.select).toBe(false)
     })
 
     it('never serializes server-side device state, which the document still holds', () => {
       const at = new Date()
-      const doc = new DeviceModel({
+      const doc = stored({
         name: 'Office',
         enabled: true,
         heartbeatIntervalMinutes: 15,
@@ -849,10 +867,10 @@ describe('GatewayService', () => {
         'appVersionFlapCount',
       ]
       for (const field of hidden) {
-        expect(DeviceSchema.path(field).options.select).toBe(false)
+        expect(deviceColumn(field)?.options.select).toBe(false)
       }
 
-      const json = new DeviceModel({
+      const json = stored({
         model: 'Pixel 8',
         installSource: 'play_store',
         installerPackage: 'com.android.vending',
@@ -879,7 +897,7 @@ describe('GatewayService', () => {
 
     it('stores app version history entries without an id of their own', () => {
       const firstSeenAt = new Date('2026-11-12T12:00:00.000Z')
-      const device = new DeviceModel({
+      const device = stored({
         appVersionHistory: [
           {
             versionCode: 22,
@@ -891,7 +909,7 @@ describe('GatewayService', () => {
         ],
       })
 
-      expect(device.toObject().appVersionHistory).toEqual([
+      expect(device.appVersionHistory).toEqual([
         {
           versionCode: 22,
           installSource: 'apk',
@@ -900,7 +918,7 @@ describe('GatewayService', () => {
           seeded: true,
         },
       ])
-      expect(new DeviceModel({}).toObject().appVersionHistory).toBeUndefined()
+      expect(stored({}).appVersionHistory).toBeUndefined()
     })
   })
 
@@ -939,12 +957,12 @@ describe('GatewayService', () => {
     const mockUser = {
       _id: 'user123',
       role: UserRole.REGULAR,
-    } as unknown as User
+    } as unknown as UserEntity
 
     const mockAdmin = {
       _id: 'admin123',
       role: UserRole.ADMIN,
-    } as unknown as User
+    } as unknown as UserEntity
 
     it('resolves an explicitly requested device the user owns', async () => {
       const device = { _id: OWN_DEVICE, enabled: true, user: mockUser._id }
@@ -961,7 +979,7 @@ describe('GatewayService', () => {
 
     it('rejects a malformed device id', async () => {
       await expect(
-        service.resolveSenderDevice(mockUser, 'not-an-objectid'),
+        service.resolveSenderDevice(mockUser, 'not-a-valid-id'),
       ).rejects.toMatchObject({
         status: HttpStatus.BAD_REQUEST,
         response: { error: 'Invalid device id' },
@@ -1689,7 +1707,7 @@ describe('GatewayService', () => {
     })
 
     it('saves the request details on the batch', async () => {
-      const apiKey = new Types.ObjectId().toHexString()
+      const apiKey = createDatabaseId()
       await service.sendSMS(mockDeviceId, mockSmsInput, {
         source: 'mcp',
         client: 'textbee-mcp',
@@ -3695,7 +3713,7 @@ describe('GatewayService', () => {
       role: 'user',
       createdAt: new Date(),
       updatedAt: new Date(),
-    } as unknown as User
+    } as unknown as UserEntity
 
     const mockDevices = [
       {
@@ -3783,7 +3801,7 @@ describe('GatewayService', () => {
 
       it('reports a malformed id as not found rather than throwing a cast error', async () => {
         await expect(
-          service.getSMSById(OWN_DEVICE, 'not-an-objectid'),
+          service.getSMSById(OWN_DEVICE, 'not-a-valid-id'),
         ).rejects.toThrow(HttpException)
         expect(mockSmsModel.findOne).not.toHaveBeenCalled()
       })
@@ -3873,7 +3891,7 @@ describe('GatewayService', () => {
       }
 
       it("refreshes the message's own batch, not the one in the body", async () => {
-        const OWN_BATCH = new Types.ObjectId()
+        const OWN_BATCH = createDatabaseId()
         mockDeviceModel.findById.mockResolvedValue({
           _id: OWN_DEVICE,
           user: 'user_1',
@@ -4345,9 +4363,9 @@ describe('GatewayService', () => {
         const PDU = HEAD + '0405C8329BFD06'
         // SMSC, first octet, TP-MR and TP-RA are not stored
         const SMSC_AND_ADDRESSES = 36
-        const SMS_OID = new Types.ObjectId()
-        const DEVICE_OID = new Types.ObjectId(OWN_DEVICE)
-        const USER_OID = new Types.ObjectId()
+        const SMS_OID = createDatabaseId()
+        const DEVICE_OID = OWN_DEVICE
+        const USER_OID = createDatabaseId()
 
         beforeEach(() => {
           delete process.env.PART_REPORTS_STORE_ENABLED
@@ -4586,7 +4604,7 @@ describe('GatewayService', () => {
           device()
           mockStoredSms({
             _id: SMS_OID,
-            device: new Types.ObjectId(),
+            device: createDatabaseId(),
             status: 'dispatched',
           })
           await expect(
@@ -5013,11 +5031,11 @@ describe('GatewayService', () => {
   })
 
   describe('getMessagesForUser', () => {
-    const userId = new Types.ObjectId()
+    const userId = createDatabaseId()
     const user = { _id: userId } as any
-    const deviceA = new Types.ObjectId()
-    const deviceB = new Types.ObjectId()
-    const deletedDevice = new Types.ObjectId()
+    const deviceA = createDatabaseId()
+    const deviceB = createDatabaseId()
+    const deletedDevice = createDatabaseId()
 
     // In-memory store evaluated against the exact queries the service builds,
     // so keyset predicate mistakes (missing _id tiebreaker, flipped
@@ -5033,7 +5051,6 @@ describe('GatewayService', () => {
         } else if (
           cond &&
           typeof cond === 'object' &&
-          !(cond instanceof Types.ObjectId) &&
           !(cond instanceof Date) &&
           !(cond instanceof RegExp)
         ) {
@@ -5091,7 +5108,7 @@ describe('GatewayService', () => {
     })
 
     const seed = (
-      device: Types.ObjectId,
+      device: string,
       n: number,
       base: Date,
       sameMs = false,
@@ -5099,7 +5116,7 @@ describe('GatewayService', () => {
     ) => {
       for (let i = 0; i < n; i++) {
         store.push({
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device,
           type,
@@ -5140,7 +5157,7 @@ describe('GatewayService', () => {
     })
 
     it('404s on a deviceIds entry the caller does not own, naming it', async () => {
-      const foreign = new Types.ObjectId()
+      const foreign = createDatabaseId()
       // jest-circus has no global fail(), so capture and assert instead
       const caught = await service
         .getMessagesForUser(
@@ -5269,14 +5286,14 @@ describe('GatewayService', () => {
     })
 
     it('filters by an owned smsBatchId and composes with status', async () => {
-      const batchId = new Types.ObjectId()
+      const batchId = createDatabaseId()
       mockSmsBatchModel.findOne.mockResolvedValue({
         _id: batchId,
         user: userId,
       })
       store.push(
         {
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device: deviceA,
           smsBatch: batchId,
@@ -5285,7 +5302,7 @@ describe('GatewayService', () => {
           createdAt: new Date(),
         },
         {
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device: deviceA,
           smsBatch: batchId,
@@ -5294,7 +5311,7 @@ describe('GatewayService', () => {
           createdAt: new Date(),
         },
         {
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device: deviceA,
           type: SMSType.SENT,
@@ -5316,10 +5333,10 @@ describe('GatewayService', () => {
     })
 
     it('404s on an smsBatchId owned by another user, naming it', async () => {
-      const batchId = new Types.ObjectId()
+      const batchId = createDatabaseId()
       mockSmsBatchModel.findOne.mockResolvedValue({
         _id: batchId,
-        user: new Types.ObjectId(),
+        user: createDatabaseId(),
       })
 
       const caught = await service
@@ -5343,7 +5360,7 @@ describe('GatewayService', () => {
       const caught = await service
         .getMessagesForUser(
           user,
-          { order: 'desc', smsBatchId: new Types.ObjectId() } as any,
+          { order: 'desc', smsBatchId: createDatabaseId() } as any,
           1,
           50,
         )
@@ -5353,12 +5370,12 @@ describe('GatewayService', () => {
     })
 
     it('lets a legacy user-less batch through, still scoped by live devices', async () => {
-      const batchId = new Types.ObjectId()
+      const batchId = createDatabaseId()
       // Pre-backfill batches lack user; the device $in is what protects them
       mockSmsBatchModel.findOne.mockResolvedValue({ _id: batchId })
       store.push(
         {
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device: deviceA,
           smsBatch: batchId,
@@ -5367,8 +5384,8 @@ describe('GatewayService', () => {
           createdAt: new Date(),
         },
         {
-          _id: new Types.ObjectId(),
-          user: new Types.ObjectId(),
+          _id: createDatabaseId(),
+          user: createDatabaseId(),
           device: deletedDevice,
           smsBatch: batchId,
           type: SMSType.SENT,
@@ -5428,7 +5445,7 @@ describe('GatewayService', () => {
     it('combines direction and status independently', async () => {
       store.push(
         {
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device: deviceA,
           type: SMSType.SENT,
@@ -5436,7 +5453,7 @@ describe('GatewayService', () => {
           createdAt: new Date(),
         },
         {
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device: deviceA,
           type: SMSType.SENT,
@@ -5444,7 +5461,7 @@ describe('GatewayService', () => {
           createdAt: new Date(),
         },
         {
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device: deviceA,
           type: SMSType.RECEIVED,
@@ -5465,7 +5482,7 @@ describe('GatewayService', () => {
     it('search escapes regex metacharacters', async () => {
       store.push(
         {
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device: deviceA,
           type: SMSType.SENT,
@@ -5474,7 +5491,7 @@ describe('GatewayService', () => {
           createdAt: new Date(),
         },
         {
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           user: userId,
           device: deviceA,
           type: SMSType.SENT,
@@ -5496,7 +5513,7 @@ describe('GatewayService', () => {
     it('returns catalog error text and keeps the phone text', async () => {
       const failedAt = new Date('2026-11-01T10:00:00Z')
       store.push({
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         user: userId,
         device: deviceA,
         type: SMSType.SENT,
@@ -5545,7 +5562,7 @@ describe('GatewayService', () => {
   })
 
   describe('claimPendingMessages', () => {
-    const deviceId = new Types.ObjectId().toHexString()
+    const deviceId = createDatabaseId()
     const currentDevice = {
       _id: deviceId,
       appVersionInfo: { versionCode: 20 },
@@ -5641,15 +5658,15 @@ describe('GatewayService', () => {
     })
 
     it('claims one message at a time until none is left, in request order', async () => {
-      const batchId = new Types.ObjectId()
+      const batchId = createDatabaseId()
       const first = {
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'a',
         recipient: '+15550100',
         smsBatch: batchId,
       }
       const second = {
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'b',
         recipient: '+15550101',
         smsBatch: batchId,
@@ -5662,8 +5679,8 @@ describe('GatewayService', () => {
       const claimed = await service.claimPendingMessages(deviceId)
 
       expect(claimed.map((m) => m.smsId)).toEqual([
-        first._id.toHexString(),
-        second._id.toHexString(),
+        first._id,
+        second._id,
       ])
       const [filter, update, options] =
         mockSmsModel.findOneAndUpdate.mock.calls[0]
@@ -5677,8 +5694,8 @@ describe('GatewayService', () => {
       expect(mockDeviceModel.findOneAndUpdate).toHaveBeenCalledTimes(1)
       // Claiming an unknown message puts its batch back in progress
       expect(mockBatchStatus.refresh).toHaveBeenCalledWith([
-        batchId.toHexString(),
-        batchId.toHexString(),
+        batchId,
+        batchId,
       ])
     })
 
@@ -5693,7 +5710,7 @@ describe('GatewayService', () => {
       async (simSubscriptionId) => {
         mockSmsModel.findOneAndUpdate
           .mockResolvedValueOnce({
-            _id: new Types.ObjectId(),
+            _id: createDatabaseId(),
             message: 'a',
             recipient: '+15555550100',
             simSubscriptionId,
@@ -5711,7 +5728,7 @@ describe('GatewayService', () => {
       mockSmsModel.bulkWrite.mockReset()
       mockSmsModel.findOneAndUpdate
         .mockResolvedValueOnce({
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           message: 'a',
           recipient: '+15555550100',
           simSlotIndex: 1,
@@ -5727,18 +5744,18 @@ describe('GatewayService', () => {
     it('keeps the first push time that the claim overwrites, once', async () => {
       const pushedAt = new Date('2026-10-05T19:02:45Z')
       const pushed = {
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'a',
         recipient: '+15550100',
         dispatchedAt: pushedAt,
       }
       const neverPushed = {
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'b',
         recipient: '+15550101',
       }
       const recoveredBefore = {
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'c',
         recipient: '+15550102',
         dispatchedAt: new Date('2026-10-05T19:40:00Z'),
@@ -5777,7 +5794,7 @@ describe('GatewayService', () => {
       mockSmsModel.bulkWrite.mockReset()
       mockSmsModel.findOneAndUpdate
         .mockResolvedValueOnce({
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           message: 'a',
           recipient: '+15550100',
           dispatchedAt: new Date('2026-10-05T19:37:42Z'),
@@ -5793,7 +5810,7 @@ describe('GatewayService', () => {
     it('loads metadata, so a second recovery never rewrites the first push time', async () => {
       const recoveredAt = new Date('2026-10-05T19:37:42Z')
       const stored = {
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'a',
         recipient: '+15550100',
         dispatchedAt: recoveredAt,
@@ -5803,7 +5820,7 @@ describe('GatewayService', () => {
         },
       }
       mockSmsModel.bulkWrite.mockReset()
-      // Like Mongoose: metadata is select: false, so it comes back only when asked for
+      // metadata is select: false, so it comes back only when asked for
       mockSmsModel.findOneAndUpdate
         .mockImplementationOnce(async (_filter, _update, options) => {
           if (options?.projection === '+metadata') return stored
@@ -5819,7 +5836,7 @@ describe('GatewayService', () => {
 
     it('still hands out claimed messages when the first push time cannot be saved', async () => {
       const pushed = {
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'a',
         recipient: '+15550100',
         dispatchedAt: new Date('2026-10-05T19:02:45Z'),
@@ -5833,7 +5850,7 @@ describe('GatewayService', () => {
 
       const claimed = await service.claimPendingMessages(deviceId)
 
-      expect(claimed.map((m) => m.smsId)).toEqual([pushed._id.toHexString()])
+      expect(claimed.map((m) => m.smsId)).toEqual([pushed._id])
       logged.mockRestore()
     })
 
@@ -5841,7 +5858,7 @@ describe('GatewayService', () => {
       mockSmsModel.bulkWrite.mockReset()
       mockSmsModel.findOneAndUpdate
         .mockResolvedValueOnce({
-          _id: new Types.ObjectId(),
+          _id: createDatabaseId(),
           message: 'a',
           recipient: '+15550100',
         })
@@ -5854,8 +5871,8 @@ describe('GatewayService', () => {
   })
 
   describe('interrupted send report', () => {
-    const deviceId = new Types.ObjectId().toHexString()
-    const smsId = new Types.ObjectId().toHexString()
+    const deviceId = createDatabaseId()
+    const smsId = createDatabaseId()
 
     beforeEach(() => {
       mockDeviceModel.findById.mockResolvedValue({ _id: deviceId })
@@ -5983,7 +6000,7 @@ describe('GatewayService', () => {
   })
 
   describe('claimMessages', () => {
-    const deviceId = new Types.ObjectId().toHexString()
+    const deviceId = createDatabaseId()
     const pullDevice = {
       _id: deviceId,
       user: 'user_1',
@@ -6065,7 +6082,7 @@ describe('GatewayService', () => {
 
     it('marks each row as handed to this install and holds it for the lease', async () => {
       const row = {
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'a',
         recipient: '+15550100',
       }
@@ -6076,7 +6093,7 @@ describe('GatewayService', () => {
 
       const reply = await service.claimMessages(deviceId, input)
 
-      expect(reply.data.map((m) => m.smsId)).toEqual([row._id.toHexString()])
+      expect(reply.data.map((m) => m.smsId)).toEqual([row._id])
       expect(reply.more).toBe(false)
       expect(reply.retryAfterSeconds).toBe(0)
       expect(reply.config.pullEnabled).toBe(true)
@@ -6101,14 +6118,14 @@ describe('GatewayService', () => {
 
     it('leaves out a stored simSubscriptionId the phone cannot read, and keeps a valid one', async () => {
       const unreadable = {
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'a',
         recipient: '+15555550100',
         simSubscriptionId: 3000000000,
       }
       const valid = {
         ...unreadable,
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         simSubscriptionId: 4,
       }
       mockSmsModel.findOneAndUpdate
@@ -6124,7 +6141,7 @@ describe('GatewayService', () => {
 
     it('stops at the asked limit and reports that more is waiting', async () => {
       mockSmsModel.findOneAndUpdate.mockImplementation(async () => ({
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'a',
         recipient: '+15550100',
       }))
@@ -6142,7 +6159,7 @@ describe('GatewayService', () => {
 
     it('never returns more than 25 messages', async () => {
       mockSmsModel.findOneAndUpdate.mockImplementation(async () => ({
-        _id: new Types.ObjectId(),
+        _id: createDatabaseId(),
         message: 'a',
         recipient: '+15550100',
       }))
@@ -6155,7 +6172,7 @@ describe('GatewayService', () => {
   })
 
   describe('claimPendingMessages with ownership fields', () => {
-    const deviceId = new Types.ObjectId().toHexString()
+    const deviceId = createDatabaseId()
     const env = { ...process.env }
 
     beforeEach(() => {
@@ -6474,7 +6491,7 @@ describe('GatewayService', () => {
     })
 
     describe('API key used', () => {
-      const apiKeyId = new Types.ObjectId()
+      const apiKeyId = createDatabaseId()
 
       it('loads the recorded key with the device', async () => {
         await service.heartbeat(deviceId, {} as any, apiKeyId)
@@ -6504,7 +6521,7 @@ describe('GatewayService', () => {
       })
 
       it('records a changed key at once', async () => {
-        const newKeyId = new Types.ObjectId()
+        const newKeyId = createDatabaseId()
         mockDeviceModel.findById.mockResolvedValue({
           _id: deviceId,
           apiKey: apiKeyId,

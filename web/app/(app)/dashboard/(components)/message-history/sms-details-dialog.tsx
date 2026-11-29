@@ -200,15 +200,15 @@ export default function SmsDetailsDialog({
               phone used {simName(message)}. This usually means no SIM in the
               phone has that ID. SIM IDs can change when a SIM is removed,
               reinserted or swapped. Copy the current ID from the SIM Cards
-              section of the textbee app.
+              section of the ecoTEXT app.
             </p>
           )}
 
           {simSlotMismatch(message) && (
             <p className='rounded-lg border border-warning/30 bg-warning/5 p-3 text-xs text-foreground'>
               The request asked for SIM {(message.simSlotIndex ?? 0) + 1}, but the
-              phone used {simName(message)}. This can happen with an older textbee
-              app when the SIMs change after the request. Update the textbee app on
+              phone used {simName(message)}. This can happen with an older ecoTEXT
+              app when the SIMs change after the request. Update the ecoTEXT app on
               the phone so it sends from the chosen SIM.
             </p>
           )}

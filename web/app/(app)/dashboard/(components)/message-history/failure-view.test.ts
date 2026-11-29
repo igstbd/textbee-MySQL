@@ -142,7 +142,7 @@ describe('failureView', () => {
       errorName: 'SHORT_CODE_CANCELLED',
       errorMessage: 'The phone asked to allow this short code, and someone tapped Cancel.',
       deviceMessage: 'Short code not allowed on this carrier.',
-      docsUrl: 'https://textbee.dev/docs/short-codes',
+      docsUrl: 'https://ecotext.dev/docs/short-codes',
       failedAt: at(5),
       issueHistory: [{ code: '7', at: at(5), source: 'device' }],
     })
@@ -151,7 +151,7 @@ describe('failureView', () => {
       expect.objectContaining({
         name: 'SHORT_CODE_CANCELLED',
         deviceMessage: 'Short code not allowed on this carrier.',
-        docsUrl: 'https://textbee.dev/docs/short-codes',
+        docsUrl: 'https://ecotext.dev/docs/short-codes',
         source: 'device',
         others: [],
       })
@@ -170,7 +170,7 @@ describe('failureView', () => {
           code: '7',
           name: 'SHORT_CODE_CANCELLED',
           deviceMessage: 'phone text',
-          docsUrl: 'https://textbee.dev/docs/short-codes',
+          docsUrl: 'https://ecotext.dev/docs/short-codes',
           at: at(5),
           source: 'device',
         },
@@ -181,7 +181,7 @@ describe('failureView', () => {
       expect.objectContaining({
         name: 'SHORT_CODE_CANCELLED',
         deviceMessage: 'phone text',
-        docsUrl: 'https://textbee.dev/docs/short-codes',
+        docsUrl: 'https://ecotext.dev/docs/short-codes',
       })
     )
   })
@@ -357,7 +357,7 @@ describe('entryView', () => {
 
 describe('safeDocsUrl', () => {
   it('keeps web links only', () => {
-    expect(safeDocsUrl('https://textbee.dev/docs')).toBe('https://textbee.dev/docs')
+    expect(safeDocsUrl('https://ecotext.dev/docs')).toBe('https://ecotext.dev/docs')
     expect(safeDocsUrl('javascript:alert(1)')).toBeUndefined()
     expect(safeDocsUrl('not a url')).toBeUndefined()
     expect(safeDocsUrl(undefined)).toBeUndefined()

@@ -30,9 +30,7 @@ import LastUsedLabel from './last-used-label'
 const loginSchema = z.object({
   email: z.string().email({ message: 'Invalid email address' }),
   password: z.string().min(1, { message: 'Password is required' }),
-  turnstileToken: z
-    .string()
-    .min(1, { message: 'Please complete the bot verification' }),
+  turnstileToken: z.string().optional(),
 })
 
 type LoginFormValues = z.infer<typeof loginSchema>
@@ -40,6 +38,7 @@ type LoginFormValues = z.infer<typeof loginSchema>
 export default function LoginForm() {
   const router = useRouter()
   const lastMethod = useLastLoginMethod()
+  const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY
 
   const form = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
@@ -55,7 +54,7 @@ export default function LoginForm() {
     token: turnstileToken,
     error: turnstileError,
   } = useTurnstile({
-    siteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+    siteKey: turnstileSiteKey,
     onToken: (token) =>
       form.setValue('turnstileToken', token, { shouldValidate: true }),
     onError: (message) =>
@@ -79,7 +78,7 @@ export default function LoginForm() {
   const onSubmit = async (data: LoginFormValues) => {
     form.clearErrors()
 
-    if (!data.turnstileToken) {
+    if (turnstileSiteKey && !data.turnstileToken) {
       form.setError('turnstileToken', {
         type: 'manual',
         message: 'Please complete the bot verification',
@@ -95,7 +94,7 @@ export default function LoginForm() {
         redirect: false,
         email: data.email,
         password: data.password,
-        turnstileToken: data.turnstileToken,
+        turnstileToken: data.turnstileToken ?? '',
       })
 
       if (result?.error) {
@@ -176,21 +175,23 @@ export default function LoginForm() {
             </FormItem>
           )}
         />
-        <FormField
-          control={form.control}
-          name='turnstileToken'
-          render={() => (
-            <FormItem>
-              <FormControl>
-                <div
-                  ref={turnstileRef}
-                  className='min-h-[65px] w-full flex justify-center'
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+        {turnstileSiteKey && (
+          <FormField
+            control={form.control}
+            name='turnstileToken'
+            render={() => (
+              <FormItem>
+                <FormControl>
+                  <div
+                    ref={turnstileRef}
+                    className='min-h-[65px] w-full flex justify-center'
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        )}
         {form.formState.errors.root && (
           <p className='text-sm font-medium text-destructive'>
             {form.formState.errors.root.message}

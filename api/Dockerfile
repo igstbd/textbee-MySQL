@@ -5,8 +5,8 @@ WORKDIR /app
 # Install pnpm
 RUN corepack enable && corepack prepare pnpm@9.14.2 --activate
 
-# Copy package.json and pnpm-lock.yaml
-COPY package.json pnpm-lock.yaml ./
+# Copy package.json, the lockfile and the install policy
+COPY package.json pnpm-lock.yaml .npmrc ./
 
 # Install dependencies
 RUN pnpm install --frozen-lockfile
@@ -39,6 +39,7 @@ ENV NODE_ENV production
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/package.json ./
 COPY --from=builder /app/pnpm-lock.yaml ./
+COPY --from=builder /app/.npmrc ./
 
 # Install only production dependencies
 RUN pnpm install --prod --frozen-lockfile
@@ -50,7 +51,7 @@ RUN addgroup --system --gid 1001 nodejs && \
 USER nestjs
 
 # Expose the port specified by the PORT environment variable (default: 3001)
-ENV PORT 300
+ENV PORT 3001
 EXPOSE ${PORT}
 
 # Health check to verify app is running

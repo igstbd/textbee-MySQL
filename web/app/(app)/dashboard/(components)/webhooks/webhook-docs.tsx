@@ -56,10 +56,10 @@ const crypto = require('crypto');
 const express = require('express');
 
 const app = express();
-const WEBHOOK_SECRET = process.env.TEXTBEE_WEBHOOK_SECRET;
+const WEBHOOK_SECRET = process.env.ECOTEXT_WEBHOOK_SECRET;
 const TOLERANCE_SECONDS = 300;
 
-function verifyTextbeeSignature(rawBody, header, secret) {
+function verifySignature(rawBody, header, secret) {
   if (!header) return false;
   const parts = Object.fromEntries(header.split(',').map((p) => p.trim().split('=')));
   const t = Number(parts.t);
@@ -72,7 +72,7 @@ function verifyTextbeeSignature(rawBody, header, secret) {
 
 app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
   const rawBody = req.body.toString('utf8');
-  if (!verifyTextbeeSignature(rawBody, req.headers['x-textbee-signature'], WEBHOOK_SECRET)) {
+  if (!verifySignature(rawBody, req.headers['x-textbee-signature'], WEBHOOK_SECRET)) {
     return res.status(401).json({ error: 'Invalid signature' });
   }
   const event = JSON.parse(rawBody);
@@ -90,10 +90,10 @@ import time
 from flask import Flask, request
 
 app = Flask(__name__)
-WEBHOOK_SECRET = os.environ["TEXTBEE_WEBHOOK_SECRET"]
+WEBHOOK_SECRET = os.environ["ECOTEXT_WEBHOOK_SECRET"]
 TOLERANCE_SECONDS = 300
 
-def verify_textbee_signature(raw_body: bytes, header: str, secret: str) -> bool:
+def verify_signature(raw_body: bytes, header: str, secret: str) -> bool:
     if not header:
         return False
     parts = dict(p.strip().split("=", 1) for p in header.split(",") if "=" in p)
@@ -109,7 +109,7 @@ def verify_textbee_signature(raw_body: bytes, header: str, secret: str) -> bool:
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
-    if not verify_textbee_signature(request.get_data(), request.headers.get("X-Textbee-Signature"), WEBHOOK_SECRET):
+    if not verify_signature(request.get_data(), request.headers.get("X-Textbee-Signature"), WEBHOOK_SECRET):
         return "Invalid signature", 401
     event = request.get_json()
     # Use event["idempotencyKey"] to skip duplicates from retries.
@@ -215,7 +215,7 @@ export function WebhookDocs() {
                   <code>
                     {'"simUsed": { "subscriptionId": 19, "slotIndex": 1, "carrierName": "Example Mobile", "displayName": "Work", "countryIso": "us", "mcc": "310", "mnc": "260" }'}
                   </code>
-                  . It is present only when the textbee app on the phone
+                  . It is present only when the ecoTEXT app on the phone
                   reports the SIM, and each field inside it is optional.
                 </p>
               </div>

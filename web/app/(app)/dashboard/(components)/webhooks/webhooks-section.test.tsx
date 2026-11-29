@@ -81,7 +81,7 @@ describe('WebhooksSection limit', () => {
     renderWithProviders(<WebhooksSection />)
 
     expect(await screen.findByRole('status')).toHaveTextContent(
-      'Need more? Contact support@textbee.dev.',
+      'Need more? Contact support@ecotext.dev.',
     )
     expect(createButton()).toBeEnabled()
   })
@@ -93,7 +93,7 @@ describe('WebhooksSection limit', () => {
     renderWithProviders(<WebhooksSection />)
 
     expect(await screen.findByRole('status')).toHaveTextContent(
-      'Need more? Contact support@textbee.dev.',
+      'Need more? Contact support@ecotext.dev.',
     )
   })
 })

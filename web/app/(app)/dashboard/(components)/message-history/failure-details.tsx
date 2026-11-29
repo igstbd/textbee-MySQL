@@ -150,7 +150,7 @@ export default function FailureDetails({ message }: { message: SmsMessage }) {
       )}
       {permissionDenied ? (
         <p className='text-xs text-foreground'>
-          The textbee app on this phone does not have SMS permission.{' '}
+          The ecoTEXT app on this phone does not have SMS permission.{' '}
           <a
             href={smsPermissionGuideUrl('message_details')}
             target='_blank'

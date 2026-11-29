@@ -41,7 +41,7 @@ describe('cursor', () => {
   it.each([
     ['not base64 json', 'zzzz'],
     ['valid base64, wrong shape', Buffer.from('{"x":1}').toString('base64url')],
-    ['bad ObjectId', Buffer.from('{"t":"2026-01-01T00:00:00Z","i":"nope"}').toString('base64url')],
+    ['bad id', Buffer.from('{"t":"2026-01-01T00:00:00Z","i":"nope"}').toString('base64url')],
     ['bad date', Buffer.from('{"t":"not-a-date","i":"661b93a7f0ba4a140b120a50"}').toString('base64url')],
     ['empty string', ''],
     ['oversized', 'a'.repeat(300)],

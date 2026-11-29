@@ -1,4 +1,4 @@
-import { DEFAULT_SMS_SEND_DELAY_SECONDS } from '../schemas/device.schema'
+import { DEFAULT_SMS_SEND_DELAY_SECONDS } from '../device-defaults'
 
 export const DEFAULT_BULK_DISPATCH_WINDOW = 50
 export const DEFAULT_BULK_DISPATCH_MAX_SPREAD_HOURS = 72

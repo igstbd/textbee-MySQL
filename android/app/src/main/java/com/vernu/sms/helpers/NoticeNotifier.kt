@@ -61,7 +61,7 @@ object NoticeNotifier {
         pending.forEach { notice ->
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(notice.title ?: "textbee")
+                .setContentTitle(notice.title ?: "ecoTEXT")
                 .setContentText(notice.text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(notice.text))
                 .setContentIntent(open)

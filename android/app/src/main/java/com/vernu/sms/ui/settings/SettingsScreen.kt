@@ -269,7 +269,7 @@ fun SettingsScreen(
             SettingsRow(
                 icon = Icons.Default.AutoAwesome,
                 title = "About",
-                subtitle = "textbee.dev",
+                subtitle = "ecoTEXT",
                 onClick = { showAboutDialog = true },
                 trailing = {
                     Icon(Icons.Default.ChevronRight, contentDescription = null,
@@ -282,7 +282,7 @@ fun SettingsScreen(
                 title = "Check for Updates",
                 onClick = {
                     val versionInfo = "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})"
-                    val url = "https://textbee.dev/download?currentVersion=${Uri.encode(versionInfo)}"
+                    val url = "https://ecotext.dev/download?currentVersion=${Uri.encode(versionInfo)}"
                     Links.open(context, url)
                 },
                 trailing = {
@@ -297,7 +297,7 @@ fun SettingsScreen(
                 icon = Icons.Default.SupportAgent,
                 title = "Get Support",
                 onClick = {
-                    Links.open(context, "https://app.textbee.dev/dashboard/account/get-support")
+                    Links.open(context, "https://app.ecotext.dev/dashboard/account/get-support")
                 },
                 trailing = {
                     Icon(Icons.Default.OpenInBrowser, contentDescription = null,
@@ -310,7 +310,7 @@ fun SettingsScreen(
                 title = "Join our Discord",
                 subtitle = "Get help from the community",
                 onClick = {
-                    Links.open(context, "https://textbee.dev/discord")
+                    Links.open(context, "https://ecotext.dev/discord")
                 },
                 trailing = {
                     Icon(Icons.Default.OpenInBrowser, contentDescription = null,
@@ -320,20 +320,20 @@ fun SettingsScreen(
 
             SettingsRow(
                 icon = Icons.Default.Share,
-                title = "Share textbee",
+                title = "Share ecoTEXT",
                 subtitle = "Help spread the word",
                 onClick = {
-                    val shareText = "i've been using textbee.dev to send SMS via API from my own phone, " +
+                    val shareText = "i've been using ecotext.dev to send SMS via API from my own phone, " +
                         "no Twilio or paid services needed. works great for automations, alerts, " +
                         "notifications, or anything that needs programmatic SMS. open source and free to start\n\n" +
-                        "https://textbee.dev"
+                        "https://ecotext.dev"
                     context.startActivity(
                         Intent.createChooser(
                             Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, shareText)
                             },
-                            "Share textbee"
+                            "Share ecoTEXT"
                         )
                     )
                 }
@@ -345,7 +345,7 @@ fun SettingsScreen(
                 icon = Icons.Default.Gavel,
                 title = "Terms of Service",
                 onClick = {
-                    Links.open(context, "https://textbee.dev/terms-of-service")
+                    Links.open(context, "https://ecotext.dev/terms-of-service")
                 },
                 trailing = {
                     Icon(Icons.Default.OpenInBrowser, contentDescription = null,
@@ -357,7 +357,7 @@ fun SettingsScreen(
                 icon = Icons.Default.Policy,
                 title = "Privacy Policy",
                 onClick = {
-                    Links.open(context, "https://textbee.dev/privacy-policy")
+                    Links.open(context, "https://ecotext.dev/privacy-policy")
                 },
                 trailing = {
                     Icon(Icons.Default.OpenInBrowser, contentDescription = null,
@@ -430,7 +430,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
             title = {
-                Text("textbee.dev", fontWeight = FontWeight.Bold)
+                Text("ecoTEXT", fontWeight = FontWeight.Bold)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -443,14 +443,14 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                Links.open(context, "https://textbee.dev")
+                                Links.open(context, "https://ecotext.dev")
                             }
                         ) {
-                            Text("textbee.dev")
+                            Text("ecoTEXT")
                         }
                         OutlinedButton(
                             onClick = {
-                                Links.open(context, "https://github.com/textbee/textbee")
+                                Links.open(context, "https://github.com/ecotext/ecotext")
                             }
                         ) {
                             Text("GitHub")

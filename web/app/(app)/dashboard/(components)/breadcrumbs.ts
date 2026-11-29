@@ -10,6 +10,7 @@ const LABELS: Record<string, string> = {
   '/dashboard/webhooks': 'Webhooks',
   '/dashboard/webhooks/deliveries': 'Deliveries',
   '/dashboard/community': 'Community',
+  '/dashboard/admin': 'Admin',
   '/dashboard/account': 'Account',
   '/dashboard/account/billing': 'Billing & plan',
   '/dashboard/account/profile': 'Profile',

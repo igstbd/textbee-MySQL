@@ -20,8 +20,8 @@ export function subscriptionStatusTone(
   switch (status) {
     case 'active':
       return {
-        text: 'text-success',
-        bg: 'bg-success/10',
+        text: 'text-primary',
+        bg: 'bg-primary/10',
       }
     case 'past_due':
       return {
@@ -63,5 +63,5 @@ export function subscriptionStatusIcon(
 export function usageMeterColor(percentage: number): string {
   if (percentage >= 100) return 'bg-destructive'
   if (percentage >= 80) return 'bg-warning'
-  return 'bg-success'
+  return 'bg-primary'
 }

@@ -47,7 +47,7 @@ describe('SimNumbersDialog', () => {
     open()
 
     expect(screen.getByRole('dialog', { name: 'SIM numbers' })).toBeTruthy()
-    expect(screen.getByText('Only a label for you. textbee does not check it.')).toBeTruthy()
+    expect(screen.getByText('Only a label for you. ecoTEXT does not check it.')).toBeTruthy()
     expect(sim1().value).toBe('+15555550123')
     expect(sim2().value).toBe('')
     expect(sim2().getAttribute('placeholder')).toBe('Phone number (optional)')

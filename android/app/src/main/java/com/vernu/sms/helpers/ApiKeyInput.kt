@@ -9,9 +9,9 @@ object ApiKeyInput {
     private const val SHORT_LENGTH = 20
 
     const val HAS_SPACES = "An API key has no spaces or line breaks. Copy only the key, not a command or a link."
-    const val TOO_LONG = "This is too long for an API key. Copy only the key from your textbee dashboard."
+    const val TOO_LONG = "This is too long for an API key. Copy only the key from your ecoTEXT dashboard."
     const val OTHER_CHARACTERS =
-        "An API key has only letters, digits and symbols such as - and _. Copy it again from your textbee dashboard."
+        "An API key has only letters, digits and symbols such as - and _. Copy it again from your ecoTEXT dashboard."
     const val LOOKS_SHORT = "This looks too short for an API key. Check that you copied the whole key."
 
     /** The text the field keeps: the key without what a copy adds around it, never more than one character over the limit. */

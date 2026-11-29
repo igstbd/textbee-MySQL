@@ -58,7 +58,7 @@ describe('CanModifyApiKey', () => {
   })
 
   it('throws 400 for an invalid id', async () => {
-    const request = { params: { id: 'not-an-objectid' }, user: { id: 'user_1' } }
+    const request = { params: { id: 'not-a-valid-id' }, user: { id: 'user_1' } }
 
     await expect(guard.canActivate(contextFor(request))).rejects.toThrow(
       HttpException,

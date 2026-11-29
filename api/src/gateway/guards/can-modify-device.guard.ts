@@ -16,7 +16,9 @@ export class CanModifyDevice implements CanActivate {
     const request = context.switchToHttp().getRequest()
 
     const deviceId = request.params.id
-    const userId = request.user?.id
+    // Users are stored with a Mongo-style `_id` property; `id` is only kept as
+    // a fallback in case the user object is ever shaped differently.
+    const userId = request.user?._id ?? request.user?.id
 
     const isValidId = isDatabaseId(deviceId)
     if (!isValidId) {

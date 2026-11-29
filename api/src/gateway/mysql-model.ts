@@ -1,3 +1,4 @@
+import { getRepositoryToken } from '@nestjs/typeorm'
 import { In, Repository } from 'typeorm'
 import { createDatabaseId } from '../database/id'
 import {
@@ -14,6 +15,7 @@ export const GATEWAY_TOMBSTONE_MODEL = Symbol('GATEWAY_TOMBSTONE_MODEL')
 export const GATEWAY_SMS_MODEL = Symbol('GATEWAY_SMS_MODEL')
 export const GATEWAY_BATCH_MODEL = Symbol('GATEWAY_BATCH_MODEL')
 export const GATEWAY_PART_REPORT_MODEL = Symbol('GATEWAY_PART_REPORT_MODEL')
+const GATEWAY_PERSISTENCE = Symbol('GATEWAY_PERSISTENCE')
 
 type Filter = Record<string, any>
 type Update = Record<string, any> | Record<string, any>[]
@@ -25,6 +27,19 @@ type OperationResult = {
 }
 
 type PopulateSpec = string | { path: string; select?: string }
+
+// "Remove this field" marker, used by pipeline updates
+const REMOVE = Symbol('$$REMOVE')
+
+type SliceSpec = { position?: number; count: number }
+
+type NormalizedProjection = {
+  mode: 'all' | 'include' | 'exclude'
+  include: Set<string>
+  plus: Set<string>
+  exclude: Set<string>
+  slices: Map<string, SliceSpec>
+}
 
 const getPath = (value: any, path: string): any =>
   path.split('.').reduce((result, part) => result?.[part], value)
@@ -60,7 +75,143 @@ function sqlValue(value: any): any {
 }
 
 function jsonPath(path: string) {
-  return '$.' + path.split('.').slice(1).map((part) => `"${part.replace(/"/g, '\\"')}"`).join('.')
+  return (
+    '$.' +
+    path
+      .split('.')
+      .slice(1)
+      .map((part) => `"${part.replace(/"/g, '\\"')}"`)
+      .join('.')
+  )
+}
+
+function sameValue(left: any, right: any): boolean {
+  if (left === right) return true
+  if (left instanceof Date || right instanceof Date) {
+    const a = new Date(left).getTime()
+    const b = new Date(right).getTime()
+    return Number.isFinite(a) && Number.isFinite(b) && a === b
+  }
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return (
+      left.length === right.length &&
+      left.every((item, index) => sameValue(item, right[index]))
+    )
+  }
+  if (
+    left &&
+    right &&
+    typeof left === 'object' &&
+    typeof right === 'object'
+  ) {
+    const leftKeys = Object.keys(left)
+    const rightKeys = Object.keys(right)
+    return (
+      leftKeys.length === rightKeys.length &&
+      leftKeys.every(
+        (key) =>
+          Object.prototype.hasOwnProperty.call(right, key) &&
+          sameValue(left[key], right[key]),
+      )
+    )
+  }
+  return false
+}
+
+function deepClone<T>(value: T): T {
+  if (value instanceof Date) return new Date(value.getTime()) as unknown as T
+  if (Array.isArray(value)) return value.map((item) => deepClone(item)) as unknown as T
+  if (value && typeof value === 'object') {
+    const copy: Record<string, any> = {}
+    for (const [key, nested] of Object.entries(value as Record<string, any>)) {
+      copy[key] = deepClone(nested)
+    }
+    return copy as T
+  }
+  return value
+}
+
+function parseProjection(
+  projection?: string | Record<string, any> | null,
+): NormalizedProjection | undefined {
+  if (projection == null) return undefined
+
+  const include = new Set<string>()
+  const plus = new Set<string>()
+  const exclude = new Set<string>()
+  const slices = new Map<string, SliceSpec>()
+  let plainInclude = false
+
+  const addField = (rawField: string, value: any) => {
+    const isPlus = rawField.startsWith('+')
+    const isMinus = rawField.startsWith('-')
+    const field = rawField.replace(/^[+-]/, '')
+    if (!field) return
+
+    if (isPlus) {
+      plus.add(field)
+      include.add(field)
+      return
+    }
+    if (isMinus) {
+      exclude.add(field)
+      return
+    }
+    if (value === 0 || value === false) {
+      exclude.add(field)
+      return
+    }
+    if (value && typeof value === 'object' && '$slice' in value) {
+      const slice = value.$slice
+      if (Array.isArray(slice)) {
+        slices.set(field, {
+          position: Number(slice[0]),
+          count: Number(slice[1]),
+        })
+      } else {
+        slices.set(field, { count: Number(slice) })
+      }
+      // Additive: a sliced path joins the default selection rather than
+      // narrowing the whole projection to it.
+      include.add(field)
+      plus.add(field)
+      return
+    }
+    include.add(field)
+    plainInclude = true
+  }
+
+  if (typeof projection === 'string') {
+    for (const token of projection.split(/\s+/).filter(Boolean)) {
+      addField(token, true)
+    }
+  } else {
+    for (const [rawField, value] of Object.entries(projection)) {
+      addField(rawField, value)
+    }
+  }
+
+  if (plainInclude) {
+    return { mode: 'include', include, plus, exclude, slices }
+  }
+  if (exclude.size > 0 || plus.size > 0) {
+    return { mode: 'exclude', include, plus, exclude, slices }
+  }
+  return { mode: 'all', include, plus, exclude, slices }
+}
+
+function applySlice(value: any, spec: SliceSpec): any {
+  if (!Array.isArray(value)) return value
+  const count = Math.trunc(spec.count)
+  if (!Number.isFinite(count)) return value
+  if (spec.position === undefined) {
+    return count < 0 ? value.slice(count) : value.slice(0, count)
+  }
+  const position = Math.trunc(spec.position)
+  if (position < 0) {
+    return value.slice(Math.max(0, value.length + position), value.length + position + count)
+  }
+  return value.slice(position, position + count)
 }
 
 export class MysqlModelQuery<T> implements PromiseLike<any> {
@@ -73,7 +224,7 @@ export class MysqlModelQuery<T> implements PromiseLike<any> {
   private operation?: { filter: Filter; update: Update; options?: any }
 
   constructor(
-    private readonly model: MysqlModel<T>,
+    private readonly model: MysqlModel<any>,
     private readonly filter: Filter,
     private readonly many = false,
   ) {}
@@ -190,7 +341,9 @@ export class MysqlModel<T extends Record<string, any>> {
   async runFindOneAndUpdate(filter: Filter, update: Update, options: any = {}) {
     const rows = await this.changeRows(filter, update, false, options)
     if (!rows.length) return null
-    return options.new || options.returnDocument === 'after' ? rows[0].after : rows[0].before
+    const chosen =
+      options.new || options.returnDocument === 'after' ? rows[0].after : rows[0].before
+    return this.projectRow(chosen, parseProjection(options.projection))
   }
 
   async updateOne(filter: Filter, update: Update, options: any = {}): Promise<OperationResult> {
@@ -247,12 +400,18 @@ export class MysqlModel<T extends Record<string, any>> {
       ...this.references(value),
       _id: idOf(value?._id) ?? createDatabaseId(),
     } as any)
-    return this.repository.save(row)
+    const saved = await this.repository.save(row)
+    // Read back so column defaults (enabled, counters, __v, timestamps) are on
+    // the object the API returns, the way the old document layer returned them.
+    return (
+      (await this.repository.findOneBy({
+        _id: (saved as any)._id,
+      } as any)) ?? saved
+    )
   }
 
   async countDocuments(filter: Filter = {}): Promise<number> {
-    const query = this.query(filter)
-    return query.getCount()
+    return this.query(filter).getCount()
   }
 
   async exists(filter: Filter): Promise<{ _id: string } | null> {
@@ -289,10 +448,16 @@ export class MysqlModel<T extends Record<string, any>> {
     }
     if (options.limit != null) query.take(options.limit)
     if (options.skip != null) query.skip(options.skip)
-    if (options.projection) this.applyProjection(query, options.projection)
+
+    const projection = parseProjection(options.projection)
+    if (projection) this.applyProjection(query, projection)
+
     const rows = options.many ? await query.getMany() : await query.getOne()
     if (!rows) return null
     const result = Array.isArray(rows) ? rows : [rows]
+    if (projection?.slices.size) {
+      for (const row of result) this.applySlices(row, projection)
+    }
     for (const populate of options.populates) await this.populate(result, populate)
     return options.many ? result : result[0]
   }
@@ -344,10 +509,13 @@ export class MysqlModel<T extends Record<string, any>> {
   ): string {
     if (expected instanceof RegExp) {
       const name = this.parameter(parameters, expected.source)
-      return `${expression} REGEXP :${name}`
+      return expected.flags.includes('i')
+        ? `REGEXP_LIKE(${expression}, :${name}, 'i')`
+        : `REGEXP_LIKE(${expression}, :${name}, 'c')`
     }
     if (expected === null) return `${expression} IS NULL`
     if (Array.isArray(expected)) {
+      if (!expected.length) return '1=0'
       const name = this.parameter(parameters, sqlValue(expected))
       return `${expression} IN (:...${name})`
     }
@@ -363,7 +531,11 @@ export class MysqlModel<T extends Record<string, any>> {
         if (path.includes('.')) {
           const root = path.split('.')[0]
           const column = this.repository.metadata.findColumnWithPropertyName(root)
-          const json = `JSON_CONTAINS_PATH(row.${column?.databaseName}, 'one', '${jsonPath(path)}')`
+          if (!column) {
+            conditions.push(value ? '1=0' : '1=1')
+            continue
+          }
+          const json = `JSON_CONTAINS_PATH(row.${column.databaseName}, 'one', '${jsonPath(path)}')`
           conditions.push(value ? `${json} = 1` : `COALESCE(${json}, 0) = 0`)
         } else {
           conditions.push(`${expression} IS ${value ? 'NOT ' : ''}NULL`)
@@ -374,26 +546,47 @@ export class MysqlModel<T extends Record<string, any>> {
         const values = (value as any[]).map(idOf)
         if (!values.length) {
           conditions.push(operator === '$in' ? '1=0' : '1=1')
-        } else {
-          const name = this.parameter(parameters, values)
-          conditions.push(
-            `${expression} ${operator === '$nin' ? 'NOT ' : ''}IN (:...${name})`,
-          )
+          continue
         }
+        const name = this.parameter(parameters, values)
+        const clause = `${expression} ${operator === '$nin' ? 'NOT ' : ''}IN (:...${name})`
+        const hasNull = values.some((item) => item === null)
+        conditions.push(
+          hasNull
+            ? `((${clause})${operator === '$in' ? ' OR ' : ' AND '}${expression} IS ${operator === '$in' ? '' : 'NOT '}NULL)`
+            : clause,
+        )
         continue
       }
-      if (operator === '$not' && value?.$elemMatch) {
-        const name = this.parameter(parameters, JSON.stringify(value.$elemMatch))
-        const root = this.repository.metadata.findColumnWithPropertyName(path)
+      if (operator === '$not' && value && typeof value === 'object' && '$elemMatch' in value) {
+        const param = this.parameter(parameters, JSON.stringify((value as any).$elemMatch))
         conditions.push(
-          `NOT JSON_CONTAINS(row.${root?.databaseName}, :${name})`,
+          `COALESCE(JSON_CONTAINS(${this.jsonExpression(path)}, :${param}), 0) = 0`,
         )
+        continue
+      }
+      if (operator === '$elemMatch') {
+        const param = this.parameter(parameters, JSON.stringify(value))
+        conditions.push(
+          `COALESCE(JSON_CONTAINS(${this.jsonExpression(path)}, :${param}), 0) = 1`,
+        )
+        continue
+      }
+      if (operator === '$not' && value instanceof RegExp) {
+        const name = this.parameter(parameters, value.source)
+        const flags = value.flags.includes('i') ? 'i' : 'c'
+        conditions.push(`NOT REGEXP_LIKE(${expression}, :${name}, '${flags}')`)
         continue
       }
       if (operator === '$regex') {
         const pattern = value instanceof RegExp ? value.source : String(value)
         const name = this.parameter(parameters, pattern)
-        conditions.push(`${expression} REGEXP :${name}`)
+        const flags =
+          (value instanceof RegExp && value.flags.includes('i')) ||
+          String((expected as any).$options ?? '').includes('i')
+            ? 'i'
+            : 'c'
+        conditions.push(`REGEXP_LIKE(${expression}, :${name}, '${flags}')`)
         continue
       }
       const sqlOperator: Record<string, string> = {
@@ -407,6 +600,8 @@ export class MysqlModel<T extends Record<string, any>> {
       if (sqlOperator[operator]) {
         if (value === null && operator === '$ne') {
           conditions.push(`${expression} IS NOT NULL`)
+        } else if (value === null && operator === '$eq') {
+          conditions.push(`${expression} IS NULL`)
         } else {
           const name = this.parameter(parameters, sqlValue(value))
           conditions.push(`${expression} ${sqlOperator[operator]} :${name}`)
@@ -416,52 +611,110 @@ export class MysqlModel<T extends Record<string, any>> {
     return conditions.length ? `(${conditions.join(' AND ')})` : '1=1'
   }
 
+  private jsonExpression(path: string): string {
+    const root = path.split('.')[0]
+    const column = this.repository.metadata.findColumnWithPropertyName(root)
+    if (!column) return 'NULL'
+    return path.includes('.')
+      ? `JSON_EXTRACT(row.${column.databaseName}, '${jsonPath(path)}')`
+      : `row.${column.databaseName}`
+  }
+
   private parameter(parameters: Record<string, any>, value: any): string {
     const name = `p${Object.keys(parameters).length}`
     parameters[name] = value
     return name
   }
 
-  private applyProjection(query: any, projection: string | Record<string, any>) {
-    const entries =
-      typeof projection === 'string'
-        ? projection
-            .split(/\s+/)
-            .filter(Boolean)
-            .map((field) => [field.replace(/^[+-]/, ''), field[0] !== '-'])
-        : Object.entries(projection).map(([field, include]) => [
-            field.replace(/^\+/, ''),
-            Boolean(include),
-          ])
-    const includes = entries.filter(([, include]) => include).map(([field]) => field)
-    if (includes.length) {
-      query.select(includes.map((field) => `row.${this.repository.metadata.findColumnWithPropertyName(field)?.propertyName ?? field}`))
+  private applyProjection(query: any, projection: NormalizedProjection) {
+    const columns = this.repository.metadata.columns
+    const selected: string[] = []
+
+    if (projection.mode === 'include') {
+      const fields = new Set<string>(['_id', ...projection.include])
+      for (const field of fields) {
+        const root = field.split('.')[0]
+        if (projection.exclude.has(root)) continue
+        const column = this.repository.metadata.findColumnWithPropertyName(root)
+        if (!column) continue
+        selected.push(`row.${column.propertyName}`)
+      }
+    } else if (projection.mode === 'exclude') {
+      for (const column of columns) {
+        if (projection.exclude.has(column.propertyName)) continue
+        if (column.isSelect === false && !projection.plus.has(column.propertyName)) {
+          continue
+        }
+        selected.push(`row.${column.propertyName}`)
+      }
     } else {
-      const excludes = new Set(entries.filter(([, include]) => !include).map(([field]) => field))
-      query.select(
-        this.repository.metadata.columns
-          .filter((column) => !excludes.has(column.propertyName))
-          .map((column) => `row.${column.propertyName}`),
-      )
+      return
     }
+
+    const unique = [...new Set(selected)]
+    query.select(unique.length ? unique : ['row._id'])
+  }
+
+  private applySlices(row: any, projection: NormalizedProjection) {
+    for (const [field, spec] of projection.slices) {
+      const current = getPath(row, field)
+      if (current === undefined) continue
+      setPath(row, field, applySlice(current, spec))
+    }
+  }
+
+  private projectRow(row: any, projection?: NormalizedProjection): any {
+    if (!row || !projection) return row
+    let result: any
+    if (projection.mode === 'include') {
+      result = {}
+      const fields = new Set<string>(['_id', ...projection.include])
+      for (const field of fields) {
+        const root = field.split('.')[0]
+        if (projection.exclude.has(root)) continue
+        const value = getPath(row, root)
+        if (value !== undefined) result[root] = value
+      }
+    } else if (projection.mode === 'exclude') {
+      result = deepClone(row)
+      for (const field of projection.exclude) delete result[field]
+    } else {
+      result = deepClone(row)
+    }
+    if (projection.slices.size) this.applySlices(result, projection)
+    return result
   }
 
   private async populate(rows: any[], spec: PopulateSpec) {
     const { path, select } = typeof spec === 'string' ? { path: spec } : spec
-    const repository =
-      path === 'user'
-        ? this.userRepository
-        : this.relations[path]
+    const repository = path === 'user' ? this.userRepository : this.relations[path]
     if (!repository) return
     const ids = [...new Set(rows.map((row) => idOf(row[path])).filter(Boolean))]
     if (!ids.length) return
-    const found = await repository.find({ where: { _id: In(ids) } })
+    const found = await repository.find({
+      where: { _id: In(ids) },
+      ...(select ? { select: this.relationSelect(select) } : {}),
+    })
     const byId = new Map(found.map((row: any) => [String(row._id), row]))
     for (const row of rows) {
       const ref = idOf(row[path])
       const populated = byId.get(String(ref))
       if (populated) row[path] = populated
     }
+  }
+
+  private relationSelect(select: string): Record<string, boolean> {
+    const fields: Record<string, boolean> = {}
+    for (const token of select.split(/\s+/).filter(Boolean)) {
+      if (token.startsWith('-')) {
+        fields[token.slice(1)] = false
+      } else {
+        fields[token.replace(/^\+/, '')] = true
+      }
+    }
+    // _id is included unless it is explicitly excluded
+    if (!('_id' in fields) && !select.split(/\s+/).includes('-_id')) fields._id = true
+    return fields
   }
 
   private async changeRows(
@@ -476,34 +729,63 @@ export class MysqlModel<T extends Record<string, any>> {
       const parameters: Record<string, any> = {}
       const conditions = this.compile(filter, parameters)
       if (conditions) query.where(conditions, parameters)
+      // Updates need the whole row, including columns excluded from default reads
+      query.select(
+        this.repository.metadata.columns.map((column) => `row.${column.propertyName}`),
+      )
       query.setLock('pessimistic_write')
       const rows = await query.getMany()
       const selected = many ? rows : rows.slice(0, 1)
+
       if (!selected.length && options?.upsert) {
         const created = this.repository.create({
+          ...this.upsertValues(filter),
           _id: idOf(filter?._id) ?? createDatabaseId(),
-        } as any)
+        } as any) as unknown as T
         const after = this.applyUpdate(created, update, true)
         const saved = await repository.save(after)
         return [{ before: saved, after: saved }]
       }
+
       const result: Array<{ before: T; after: T }> = []
       for (const row of selected) {
-        const before = Object.assign(
-          Object.create(Object.getPrototypeOf(row)),
-          row,
-        ) as T
+        const before = deepClone(row)
         if (options?.delete) {
           await repository.delete(idOf((row as any)._id))
           result.push({ before, after: before })
           continue
         }
         const after = this.applyUpdate(row, update, false)
-        await repository.save(after)
-        result.push({ before, after })
+        const saved = await repository.save(after)
+        if (options?.timestamps === false) {
+          await this.restoreUpdatedAt(manager, saved, before)
+          ;(saved as any).updatedAt = before.updatedAt
+        }
+        result.push({ before, after: saved })
       }
       return result
     })
+  }
+
+  private upsertValues(filter: Filter): Record<string, any> {
+    const values: Record<string, any> = {}
+    for (const [field, value] of Object.entries(filter ?? {})) {
+      if (field.startsWith('$')) continue
+      if (field === '_id') continue
+      if (value && typeof value === 'object' && !(value instanceof Date)) continue
+      setPath(values, field, sqlValue(value))
+    }
+    return values
+  }
+
+  private async restoreUpdatedAt(manager: any, saved: any, before: any) {
+    const column = this.repository.metadata.findColumnWithPropertyName('updatedAt')
+    const idColumn = this.repository.metadata.primaryColumns[0]
+    if (!column || !idColumn || before?.updatedAt === undefined) return
+    await manager.query(
+      `UPDATE \`${this.repository.metadata.tableName}\` SET \`${column.databaseName}\` = ? WHERE \`${idColumn.databaseName}\` = ?`,
+      [before.updatedAt, (saved as any)._id],
+    )
   }
 
   private result(rows: Array<{ before: T; after: T }>): OperationResult {
@@ -529,17 +811,28 @@ export class MysqlModel<T extends Record<string, any>> {
       if (!stage || typeof stage !== 'object') continue
       if (Array.isArray(update)) {
         for (const [field, value] of Object.entries(stage.$set ?? {})) {
-          setPath(row, field, this.evaluate(value, row))
+          const next = this.evaluate(value, row)
+          if (next === REMOVE) unsetPath(row, field)
+          else setPath(row, field, next)
+        }
+        for (const [field, value] of Object.entries(stage.$inc ?? {})) {
+          setPath(row, field, Number(getPath(row, field) ?? 0) + Number(value))
         }
         for (const field of this.unsetFields(stage.$unset)) unsetPath(row, field)
         continue
       }
       const operators = Object.keys(stage).some((key) => key.startsWith('$'))
       const set = operators ? stage.$set ?? {} : stage
-      for (const [field, value] of Object.entries(set)) setPath(row, field, value)
+      for (const [field, value] of Object.entries(set)) {
+        if (value === undefined) continue
+        if (value === REMOVE) unsetPath(row, field)
+        else setPath(row, field, value)
+      }
       if (inserting) {
         for (const [field, value] of Object.entries(stage.$setOnInsert ?? {})) {
-          setPath(row, field, value)
+          if (value === undefined) continue
+          if (value === REMOVE) unsetPath(row, field)
+          else setPath(row, field, value)
         }
       }
       for (const field of this.unsetFields(stage.$unset)) unsetPath(row, field)
@@ -558,7 +851,25 @@ export class MysqlModel<T extends Record<string, any>> {
       }
       for (const [field, value] of Object.entries(stage.$push ?? {})) {
         const existing = getPath(row, field)
-        setPath(row, field, [...(Array.isArray(existing) ? existing : []), value])
+        const list = Array.isArray(existing) ? existing : []
+        if (value && typeof value === 'object' && '$each' in value) {
+          const pushed = [
+            ...list,
+            ...((value as any).$each as any[]).map((item) => item),
+          ]
+          const slice = (value as any).$slice
+          setPath(
+            row,
+            field,
+            slice === undefined
+              ? pushed
+              : slice < 0
+                ? pushed.slice(slice)
+                : pushed.slice(0, Number(slice)),
+          )
+        } else {
+          setPath(row, field, [...list, value])
+        }
       }
     }
     return row
@@ -572,6 +883,7 @@ export class MysqlModel<T extends Record<string, any>> {
   private evaluate(value: any, row: any, variables: Record<string, any> = {}): any {
     if (Array.isArray(value)) return value.map((part) => this.evaluate(part, row, variables))
     if (typeof value === 'string') {
+      if (value === '$$REMOVE') return REMOVE
       if (value.startsWith('$$')) return variables[value.slice(2)]
       if (value.startsWith('$')) return getPath(row, value.slice(1))
       return value
@@ -594,60 +906,144 @@ export class MysqlModel<T extends Record<string, any>> {
     if ('$ifNull' in value) {
       const [first, fallback] = value.$ifNull
       const result = this.evaluate(first, row, variables)
-      return result == null ? this.evaluate(fallback, row, variables) : result
+      return result == null || result === REMOVE
+        ? this.evaluate(fallback, row, variables)
+        : result
     }
     if ('$isArray' in value) return Array.isArray(this.evaluate(value.$isArray, row, variables))
     if ('$concatArrays' in value) {
-      return value.$concatArrays.flatMap((part: any) => this.evaluate(part, row, variables) ?? [])
+      return value.$concatArrays.flatMap((part: any) => {
+        const evaluated = this.evaluate(part, row, variables)
+        return Array.isArray(evaluated) ? evaluated : []
+      })
     }
     if ('$sortArray' in value) {
       const input = this.evaluate(value.$sortArray.input, row, variables) ?? []
-      const [field, direction] = Object.entries(value.$sortArray.sortBy)[0] as [string, number]
-      return [...input].sort((a, b) => direction * (new Date(a[field]).getTime() - new Date(b[field]).getTime()))
+      const [field, direction] = Object.entries(value.$sortArray.sortBy)[0] as [
+        string,
+        number,
+      ]
+      return [...input].sort(
+        (a, b) =>
+          Number(direction) *
+          (new Date(a?.[field]).getTime() - new Date(b?.[field]).getTime()),
+      )
+    }
+    if ('$map' in value) {
+      const input = this.evaluate(value.$map.input, row, variables) ?? []
+      const vars = { ...variables }
+      return (Array.isArray(input) ? input : []).map((item: any) => {
+        vars[value.$map.as] = item
+        return this.evaluate(value.$map.in, row, vars)
+      })
+    }
+    if ('$range' in value) {
+      const [start, end, step] = value.$range.map((part: any) =>
+        Number(this.evaluate(part, row, variables)),
+      )
+      const stride = step === undefined ? 1 : step
+      const items: number[] = []
+      if (stride > 0) for (let i = start; i < end; i += stride) items.push(i)
+      else if (stride < 0) for (let i = start; i > end; i += stride) items.push(i)
+      return items
+    }
+    if ('$mergeObjects' in value) {
+      const merged: Record<string, any> = {}
+      for (const part of value.$mergeObjects) {
+        const evaluated = this.evaluate(part, row, variables)
+        if (!evaluated || typeof evaluated !== 'object') continue
+        for (const [key, nested] of Object.entries(evaluated)) {
+          if (nested === REMOVE) continue
+          merged[key] = nested
+        }
+      }
+      return merged
+    }
+    if ('$arrayElemAt' in value) {
+      const [array, index] = value.$arrayElemAt.map((part: any) =>
+        this.evaluate(part, row, variables),
+      )
+      if (!Array.isArray(array)) return undefined
+      const at = Number(index)
+      return at < 0 ? array[array.length + at] : array[at]
+    }
+    if ('$eq' in value) {
+      const [left, right] = value.$eq.map((part: any) =>
+        this.evaluate(part, row, variables),
+      )
+      return sameValue(left, right)
+    }
+    if ('$slice' in value) {
+      const [array, ...rest] = value.$slice.map((part: any) =>
+        this.evaluate(part, row, variables),
+      )
+      if (!Array.isArray(array)) return array
+      if (rest.length >= 2) {
+        const [position, count] = rest.map((part: any) => Number(part))
+        return applySlice(array, { position, count })
+      }
+      return applySlice(array, { count: Number(rest[0]) })
     }
     if ('$size' in value) return (this.evaluate(value.$size, row, variables) ?? []).length
     if ('$lte' in value) {
       const [a, b] = value.$lte.map((part: any) => this.evaluate(part, row, variables))
       return a <= b
     }
-    if ('$firstN' in value) return (this.evaluate(value.$firstN.input, row, variables) ?? []).slice(0, value.$firstN.n)
-    if ('$lastN' in value) return (this.evaluate(value.$lastN.input, row, variables) ?? []).slice(-value.$lastN.n)
+    if ('$firstN' in value) {
+      return (this.evaluate(value.$firstN.input, row, variables) ?? []).slice(
+        0,
+        value.$firstN.n,
+      )
+    }
+    if ('$lastN' in value) {
+      return (this.evaluate(value.$lastN.input, row, variables) ?? []).slice(
+        -value.$lastN.n,
+      )
+    }
     if ('$add' in value) {
-      const [left, right] = value.$add.map((part: any) => this.evaluate(part, row, variables))
-      return left instanceof Date ? new Date(left.getTime() + Number(right)) : Number(left) + Number(right)
+      const [left, right] = value.$add.map((part: any) =>
+        this.evaluate(part, row, variables),
+      )
+      return left instanceof Date
+        ? new Date(left.getTime() + Number(right))
+        : Number(left) + Number(right)
     }
     if ('$subtract' in value) {
-      const [left, right] = value.$subtract.map((part: any) => this.evaluate(part, row, variables))
-      return left instanceof Date ? new Date(left.getTime() - Number(right)) : Number(left) - Number(right)
+      const [left, right] = value.$subtract.map((part: any) =>
+        this.evaluate(part, row, variables),
+      )
+      return left instanceof Date
+        ? new Date(left.getTime() - Number(right))
+        : Number(left) - Number(right)
     }
-    if ('$max' in value) return value.$max.map((part: any) => this.evaluate(part, row, variables)).reduce((a: any, b: any) => a > b ? a : b)
-    if ('$min' in value) return value.$min.map((part: any) => this.evaluate(part, row, variables)).reduce((a: any, b: any) => a < b ? a : b)
+    if ('$max' in value) {
+      return value.$max
+        .map((part: any) => this.evaluate(part, row, variables))
+        .reduce((a: any, b: any) => (a > b ? a : b))
+    }
+    if ('$min' in value) {
+      return value.$min
+        .map((part: any) => this.evaluate(part, row, variables))
+        .reduce((a: any, b: any) => (a < b ? a : b))
+    }
     const result: Record<string, any> = {}
-    for (const [key, nested] of Object.entries(value)) result[key] = this.evaluate(nested, row, variables)
+    for (const [key, nested] of Object.entries(value)) {
+      const evaluated = this.evaluate(nested, row, variables)
+      if (evaluated === REMOVE) continue
+      result[key] = evaluated
+    }
     return result
   }
 }
 
-export function gatewayPersistenceProviders() {
-  return [
-    { provide: GATEWAY_DEVICE_MODEL, inject: [], useValue: undefined },
-    { provide: GATEWAY_TOMBSTONE_MODEL, inject: [], useValue: undefined },
-    { provide: GATEWAY_SMS_MODEL, inject: [], useValue: undefined },
-    { provide: GATEWAY_BATCH_MODEL, inject: [], useValue: undefined },
-    { provide: GATEWAY_PART_REPORT_MODEL, inject: [], useValue: undefined },
-  ]
-}
-
-export type GatewayEntityRepositories = {
+export function createGatewayModels(repositories: {
   device: Repository<DeviceEntity>
   tombstone: Repository<DeviceTombstoneEntity>
   sms: Repository<SmsEntity>
   batch: Repository<SmsBatchEntity>
   partReport: Repository<SmsPartReportEntity>
   user: Repository<UserEntity>
-}
-
-export function createGatewayModels(repositories: GatewayEntityRepositories) {
+}) {
   const relations = {
     device: repositories.device,
     smsBatch: repositories.batch,
@@ -659,6 +1055,69 @@ export function createGatewayModels(repositories: GatewayEntityRepositories) {
     deviceTombstoneModel: new MysqlModel(repositories.tombstone, repositories.user, relations),
     smsModel: new MysqlModel(repositories.sms, repositories.user, relations),
     smsBatchModel: new MysqlModel(repositories.batch, repositories.user, relations),
-    smsPartReportModel: new MysqlModel(repositories.partReport, repositories.user, relations),
+    smsPartReportModel: new MysqlModel(
+      repositories.partReport,
+      repositories.user,
+      relations,
+    ),
   }
+}
+
+type GatewayModels = ReturnType<typeof createGatewayModels>
+
+export function gatewayModelProviders() {
+  return [
+    {
+      provide: GATEWAY_PERSISTENCE,
+      inject: [
+        getRepositoryToken(DeviceEntity),
+        getRepositoryToken(DeviceTombstoneEntity),
+        getRepositoryToken(SmsEntity),
+        getRepositoryToken(SmsBatchEntity),
+        getRepositoryToken(SmsPartReportEntity),
+        getRepositoryToken(UserEntity),
+      ],
+      useFactory: (
+        device: Repository<DeviceEntity>,
+        tombstone: Repository<DeviceTombstoneEntity>,
+        sms: Repository<SmsEntity>,
+        batch: Repository<SmsBatchEntity>,
+        partReport: Repository<SmsPartReportEntity>,
+        user: Repository<UserEntity>,
+      ) =>
+        createGatewayModels({
+          device,
+          tombstone,
+          sms,
+          batch,
+          partReport,
+          user,
+        }),
+    },
+    {
+      provide: GATEWAY_DEVICE_MODEL,
+      inject: [GATEWAY_PERSISTENCE],
+      useFactory: (models: GatewayModels) => models.deviceModel,
+    },
+    {
+      provide: GATEWAY_TOMBSTONE_MODEL,
+      inject: [GATEWAY_PERSISTENCE],
+      useFactory: (models: GatewayModels) => models.deviceTombstoneModel,
+    },
+    {
+      provide: GATEWAY_SMS_MODEL,
+      inject: [GATEWAY_PERSISTENCE],
+      useFactory: (models: GatewayModels) => models.smsModel,
+    },
+    {
+      provide: GATEWAY_BATCH_MODEL,
+      inject: [GATEWAY_PERSISTENCE],
+      useFactory: (models: GatewayModels) => models.smsBatchModel,
+    },
+    {
+      provide: GATEWAY_PART_REPORT_MODEL,
+      inject: [GATEWAY_PERSISTENCE],
+      useFactory: (models: GatewayModels) => models.smsPartReportModel,
+    },
+  ]
 }

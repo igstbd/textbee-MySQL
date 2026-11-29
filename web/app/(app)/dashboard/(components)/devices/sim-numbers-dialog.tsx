@@ -39,7 +39,7 @@ export function SimNumbersDialog({ device, open, onOpenChange }: SimNumbersDialo
         <DialogHeader>
           <DialogTitle>SIM numbers</DialogTitle>
           <DialogDescription>
-            Only a label for you. textbee does not check it.
+            Only a label for you. ecoTEXT does not check it.
           </DialogDescription>
         </DialogHeader>
         {/* Mounts on open, so the fields start from the saved numbers */}

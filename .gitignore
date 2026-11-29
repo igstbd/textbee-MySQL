@@ -7,3 +7,23 @@
 .omc/
 # Rendered email previews (pnpm preview:emails)
 api/tmp/
+
+# Real environment files never belong in git
+.env
+.env.*.local
+api/.env
+web/.env
+
+# Local build output and deploy bundles
+*.zip
+*.apk
+web-deploy/
+api-dist.zip
+web-deploy.zip
+web-static.zip
+ecotext-web.zip
+
+# Android build output
+android/app/build/
+android/.gradle/
+android/.idea/

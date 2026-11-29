@@ -75,7 +75,7 @@ describe('SimPicker segments', () => {
     expect(checked(/^Default$/)).toBe('true')
     expect(field()).toBeNull()
     expect(
-      screen.getByText('Uses the SIM set as default in the textbee app or on the phone.')
+      screen.getByText('Uses the SIM set as default in the ecoTEXT app or on the phone.')
     ).toBeTruthy()
   })
 
@@ -128,7 +128,7 @@ describe('SimPicker segments', () => {
     fireEvent.click(radio(/^SIM 2$/))
     expect(
       screen.getByText(
-        'This phone has not reported its SIMs. Update the textbee app on the phone to choose a SIM.'
+        'This phone has not reported its SIMs. Update the ecoTEXT app on the phone to choose a SIM.'
       )
     ).toBeTruthy()
   })

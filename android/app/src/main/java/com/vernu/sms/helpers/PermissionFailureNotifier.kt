@@ -45,7 +45,7 @@ object PermissionFailureNotifier {
             val phoneOnly = TextbeeUtils.isPermissionGranted(context, Manifest.permission.SEND_SMS)
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentTitle(if (phoneOnly) "textbee cannot send from the chosen SIM" else "textbee cannot send SMS")
+                .setContentTitle(if (phoneOnly) "ecoTEXT cannot send from the chosen SIM" else "ecoTEXT cannot send SMS")
                 .setContentText(
                     if (phoneOnly) "Android has not allowed the Phone permission. Tap to fix it."
                     else "Android has not allowed the SMS permission. Tap to fix it."

@@ -17,7 +17,7 @@ describe('last login method', () => {
   })
 
   it('ignores an unknown stored value', () => {
-    window.localStorage.setItem('textbee.lastLoginMethod', 'facebook')
+    window.localStorage.setItem('ecoTEXT.lastLoginMethod', 'facebook')
     expect(readLastLoginMethod()).toBeNull()
   })
 

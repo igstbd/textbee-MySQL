@@ -24,17 +24,17 @@ export default function SmsPermissionAlert() {
           {status.source === 'heartbeat' ? (
             <span>
               <span className='font-medium'>Your phone cannot send SMS yet.</span>{' '}
-              The textbee app{phone} reports that the SMS permission is off, so
+              The ecoTEXT app{phone} reports that the SMS permission is off, so
               every message will fail until it is allowed. Open Settings &gt;
-              Apps &gt; textbee &gt; Permissions and set SMS to Allow. On Android
+              Apps &gt; ecoTEXT &gt; Permissions and set SMS to Allow. On Android
               15 and newer, tap the menu (⋮) and choose Allow restricted settings
               first.
             </span>
           ) : (
             <span>
               <span className='font-medium'>Your phone cannot send SMS.</span>{' '}
-              The textbee app{phone} does not have SMS permission, so your last
-              message failed. Open Settings &gt; Apps &gt; textbee &gt;
+              The ecoTEXT app{phone} does not have SMS permission, so your last
+              message failed. Open Settings &gt; Apps &gt; ecoTEXT &gt;
               Permissions and set SMS to Allow. On Android 15 and newer, tap the
               menu (⋮) and choose Allow restricted settings first.
             </span>

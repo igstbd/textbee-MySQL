@@ -36,7 +36,7 @@ import com.vernu.sms.ui.onboarding.OnboardingActivity
 import com.vernu.sms.ui.settings.DeviceHealthScreen
 import com.vernu.sms.ui.settings.SMSFilterScreen
 import com.vernu.sms.ui.settings.SettingsScreen
-import com.vernu.sms.ui.theme.TextbeeTheme
+import com.vernu.sms.ui.theme.EcoTextTheme
 
 enum class MainDestination(val label: String, val icon: ImageVector) {
     DASHBOARD("Dashboard", Icons.Default.Dashboard),
@@ -52,7 +52,7 @@ class NewMainActivity : ComponentActivity() {
         else RecoveryPoll.runAsync(this, "app_open")
         if (VersionTracker.hasVersionChanged(this)) VersionTracker.reportVersionToServer(applicationContext)
         setContent {
-            TextbeeTheme {
+            EcoTextTheme {
                 val navController = rememberNavController()
                 MainScaffold(
                     navController = navController,

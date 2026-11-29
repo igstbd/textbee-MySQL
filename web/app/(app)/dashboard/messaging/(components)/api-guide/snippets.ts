@@ -4,7 +4,7 @@
 // is runnable after pasting one API key. The previous guide always printed
 // YOUR_DEVICE_ID, which meant nothing on the page could be run as-is.
 
-export const API_BASE_URL = 'https://api.textbee.dev/api/v1'
+export const API_BASE_URL = 'https://api.ecotext.dev/api/v1'
 
 export type LanguageId =
   | 'curl'
@@ -69,7 +69,7 @@ export const SDK_PACKAGE = '@textbee/sdk'
 // copy button hands back runnable code and nothing else.
 const SDK_SETUP = `import { Textbee } from '@textbee/sdk'
 
-const textbee = new Textbee({ apiKey: process.env.TEXTBEE_API_KEY })`
+const client = new Textbee({ apiKey: process.env.ECOTEXT_API_KEY })`
 
 /** Package the Python SDK samples install. */
 export const PYTHON_SDK_PACKAGE = 'textbee'
@@ -78,7 +78,7 @@ const PYTHON_SDK_SETUP = `import os
 
 from textbee import Textbee
 
-textbee = Textbee(api_key=os.environ['TEXTBEE_API_KEY'])`
+client = Textbee(api_key=os.environ['ECOTEXT_API_KEY'])`
 
 export function buildEndpoints(deviceId?: string): Endpoint[] {
   const id = deviceId || PLACEHOLDER_DEVICE
@@ -93,23 +93,23 @@ export function buildEndpoints(deviceId?: string): Endpoint[] {
       path: '/gateway/send-sms',
       samples: {
         curl: `curl -X POST "${API_BASE_URL}/gateway/send-sms" \\
-  -H "x-api-key: $TEXTBEE_API_KEY" \\
+  -H "x-api-key: $ECOTEXT_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{${device.curl}
     "recipients": ["+14155550101"],
-    "message": "Hello from textbee"
+    "message": "Hello from ecoTEXT"
   }'`,
         node: `const res = await fetch(
   '${API_BASE_URL}/gateway/send-sms',
   {
     method: 'POST',
     headers: {
-      'x-api-key': process.env.TEXTBEE_API_KEY,
+      'x-api-key': process.env.ECOTEXT_API_KEY,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({${device.node}
       recipients: ['+14155550101'],
-      message: 'Hello from textbee',
+      message: 'Hello from ecoTEXT',
     }),
   }
 )
@@ -119,10 +119,10 @@ console.log(await res.json())`,
 
 res = requests.post(
     '${API_BASE_URL}/gateway/send-sms',
-    headers={'x-api-key': os.environ['TEXTBEE_API_KEY']},
+    headers={'x-api-key': os.environ['ECOTEXT_API_KEY']},
     json={${device.python}
         'recipients': ['+14155550101'],
-        'message': 'Hello from textbee',
+        'message': 'Hello from ecoTEXT',
     },
 )
 
@@ -134,12 +134,12 @@ curl_setopt_array($ch, [
     CURLOPT_POST => true,
     CURLOPT_RETURNTRANSFER => true,
     CURLOPT_HTTPHEADER => [
-        'x-api-key: ' . getenv('TEXTBEE_API_KEY'),
+        'x-api-key: ' . getenv('ECOTEXT_API_KEY'),
         'Content-Type: application/json',
     ],
     CURLOPT_POSTFIELDS => json_encode([${device.php}
         'recipients' => ['+14155550101'],
-        'message' => 'Hello from textbee',
+        'message' => 'Hello from ecoTEXT',
     ]),
 ]);
 
@@ -155,12 +155,12 @@ import (
 )
 
 func main() {
-	body := []byte(\`{${device.go}"recipients":["+14155550101"],"message":"Hello from textbee"}\`)
+	body := []byte(\`{${device.go}"recipients":["+14155550101"],"message":"Hello from ecoTEXT"}\`)
 
 	req, _ := http.NewRequest("POST",
 		"${API_BASE_URL}/gateway/send-sms",
 		bytes.NewBuffer(body))
-	req.Header.Set("x-api-key", os.Getenv("TEXTBEE_API_KEY"))
+	req.Header.Set("x-api-key", os.Getenv("ECOTEXT_API_KEY"))
 	req.Header.Set("Content-Type", "application/json")
 
 	res, err := http.DefaultClient.Do(req)
@@ -174,17 +174,17 @@ func main() {
 }`,
         sdk: `${SDK_SETUP}
 
-const result = await textbee.sendSms({${device.sdk}
+const result = await client.sendSms({${device.sdk}
   recipients: ['+14155550101'],
-  message: 'Hello from textbee',
+  message: 'Hello from ecoTEXT',
 })
 
 console.log(result)`,
         'python-sdk': `${PYTHON_SDK_SETUP}
 
-result = textbee.send_sms(${device.pythonSdk}
+result = client.send_sms(${device.pythonSdk}
     recipients=['+14155550101'],
-    message='Hello from textbee',
+    message='Hello from ecoTEXT',
 )
 
 print(result)`,
@@ -205,7 +205,7 @@ print(result)`,
       path: '/gateway/send-bulk-sms',
       samples: {
         curl: `curl -X POST "${API_BASE_URL}/gateway/send-bulk-sms" \\
-  -H "x-api-key: $TEXTBEE_API_KEY" \\
+  -H "x-api-key: $ECOTEXT_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{${device.curl}
     "messages": [
@@ -218,7 +218,7 @@ print(result)`,
   {
     method: 'POST',
     headers: {
-      'x-api-key': process.env.TEXTBEE_API_KEY,
+      'x-api-key': process.env.ECOTEXT_API_KEY,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({${device.node}
@@ -235,7 +235,7 @@ console.log(await res.json())`,
 
 res = requests.post(
     '${API_BASE_URL}/gateway/send-bulk-sms',
-    headers={'x-api-key': os.environ['TEXTBEE_API_KEY']},
+    headers={'x-api-key': os.environ['ECOTEXT_API_KEY']},
     json={${device.python}
         'messages': [
             {'recipients': ['+14155550101'], 'message': 'Hi Alice'},
@@ -252,7 +252,7 @@ curl_setopt_array($ch, [
     CURLOPT_POST => true,
     CURLOPT_RETURNTRANSFER => true,
     CURLOPT_HTTPHEADER => [
-        'x-api-key: ' . getenv('TEXTBEE_API_KEY'),
+        'x-api-key: ' . getenv('ECOTEXT_API_KEY'),
         'Content-Type: application/json',
     ],
     CURLOPT_POSTFIELDS => json_encode([${device.php}
@@ -283,7 +283,7 @@ func main() {
 	req, _ := http.NewRequest("POST",
 		"${API_BASE_URL}/gateway/send-bulk-sms",
 		bytes.NewBuffer(body))
-	req.Header.Set("x-api-key", os.Getenv("TEXTBEE_API_KEY"))
+	req.Header.Set("x-api-key", os.Getenv("ECOTEXT_API_KEY"))
 	req.Header.Set("Content-Type", "application/json")
 
 	res, _ := http.DefaultClient.Do(req)
@@ -300,7 +300,7 @@ const res = await fetch(
   {
     method: 'POST',
     headers: {
-      'x-api-key': process.env.TEXTBEE_API_KEY,
+      'x-api-key': process.env.ECOTEXT_API_KEY,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({${device.node}
@@ -313,13 +313,13 @@ const res = await fetch(
 )
 
 console.log(await res.json())`,
-        'python-sdk': `# Bulk send is not in the textbee Python SDK yet. This uses the REST API
+        'python-sdk': `# Bulk send is not in the ecoTEXT Python SDK yet. This uses the REST API
 # with requests (pip install requests).
 import os, requests
 
 res = requests.post(
     '${API_BASE_URL}/gateway/send-bulk-sms',
-    headers={'x-api-key': os.environ['TEXTBEE_API_KEY']},
+    headers={'x-api-key': os.environ['ECOTEXT_API_KEY']},
     json={${device.python}
         'messages': [
             {'recipients': ['+14155550101'], 'message': 'Hi Alice'},
@@ -347,10 +347,10 @@ print(res.json())`,
       path: '/gateway/messages?direction=received',
       samples: {
         curl: `curl "${API_BASE_URL}/gateway/messages?direction=received" \\
-  -H "x-api-key: $TEXTBEE_API_KEY"`,
+  -H "x-api-key: $ECOTEXT_API_KEY"`,
         node: `const res = await fetch(
   '${API_BASE_URL}/gateway/messages?direction=received',
-  { headers: { 'x-api-key': process.env.TEXTBEE_API_KEY } }
+  { headers: { 'x-api-key': process.env.ECOTEXT_API_KEY } }
 )
 
 console.log(await res.json())`,
@@ -358,7 +358,7 @@ console.log(await res.json())`,
 
 res = requests.get(
     '${API_BASE_URL}/gateway/messages',
-    headers={'x-api-key': os.environ['TEXTBEE_API_KEY']},
+    headers={'x-api-key': os.environ['ECOTEXT_API_KEY']},
     params={'direction': 'received'},
 )
 
@@ -368,7 +368,7 @@ $ch = curl_init('${API_BASE_URL}/gateway/messages?direction=received');
 
 curl_setopt_array($ch, [
     CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_HTTPHEADER => ['x-api-key: ' . getenv('TEXTBEE_API_KEY')],
+    CURLOPT_HTTPHEADER => ['x-api-key: ' . getenv('ECOTEXT_API_KEY')],
 ]);
 
 echo curl_exec($ch);`,
@@ -384,7 +384,7 @@ import (
 func main() {
 	req, _ := http.NewRequest("GET",
 		"${API_BASE_URL}/gateway/messages?direction=received", nil)
-	req.Header.Set("x-api-key", os.Getenv("TEXTBEE_API_KEY"))
+	req.Header.Set("x-api-key", os.Getenv("ECOTEXT_API_KEY"))
 
 	res, _ := http.DefaultClient.Do(req)
 	defer res.Body.Close()
@@ -394,7 +394,7 @@ func main() {
 }`,
         sdk: `${SDK_SETUP}
 
-const { data, meta } = await textbee.getMessages({
+const { data, meta } = await client.getMessages({
   direction: 'received',
   page: 1,
   limit: 20,
@@ -403,7 +403,7 @@ const { data, meta } = await textbee.getMessages({
 console.log(data, meta)
 
 // Or drain every match, following the cursor for you
-for await (const message of textbee.iterateMessages({
+for await (const message of client.iterateMessages({
   direction: 'received',
   order: 'asc',
 })) {
@@ -411,12 +411,12 @@ for await (const message of textbee.iterateMessages({
 }`,
         'python-sdk': `${PYTHON_SDK_SETUP}
 
-page = textbee.get_messages(direction='received', page=1, limit=20)
+page = client.get_messages(direction='received', page=1, limit=20)
 
 print(page['data'], page['meta'])
 
 # Or drain every match, following the cursor for you
-for message in textbee.iterate_messages(direction='received', order='asc'):
+for message in client.iterate_messages(direction='received', order='asc'):
     print(message.get('sender'), message['message'])`,
       },
       response: `{
@@ -442,17 +442,17 @@ for message in textbee.iterate_messages(direction='received', order='asc'):
       path: '/gateway/messages',
       samples: {
         curl: `curl "${API_BASE_URL}/gateway/messages?page=1&limit=20" \\
-  -H "x-api-key: $TEXTBEE_API_KEY"
+  -H "x-api-key: $ECOTEXT_API_KEY"
 
 # Which recipients of a batch failed, using the smsBatchId a send returns
 curl "${API_BASE_URL}/gateway/messages?smsBatchId=YOUR_BATCH_ID&status=failed" \\
-  -H "x-api-key: $TEXTBEE_API_KEY"`,
+  -H "x-api-key: $ECOTEXT_API_KEY"`,
         node: `const url = new URL('${API_BASE_URL}/gateway/messages')
 url.searchParams.set('page', '1')
 url.searchParams.set('limit', '20')
 
 const res = await fetch(url, {
-  headers: { 'x-api-key': process.env.TEXTBEE_API_KEY },
+  headers: { 'x-api-key': process.env.ECOTEXT_API_KEY },
 })
 
 console.log(await res.json())`,
@@ -460,7 +460,7 @@ console.log(await res.json())`,
 
 res = requests.get(
     '${API_BASE_URL}/gateway/messages',
-    headers={'x-api-key': os.environ['TEXTBEE_API_KEY']},
+    headers={'x-api-key': os.environ['ECOTEXT_API_KEY']},
     params={'page': 1, 'limit': 20},
 )
 
@@ -471,7 +471,7 @@ $ch = curl_init($url);
 
 curl_setopt_array($ch, [
     CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_HTTPHEADER => ['x-api-key: ' . getenv('TEXTBEE_API_KEY')],
+    CURLOPT_HTTPHEADER => ['x-api-key: ' . getenv('ECOTEXT_API_KEY')],
 ]);
 
 echo curl_exec($ch);`,
@@ -487,7 +487,7 @@ import (
 func main() {
 	req, _ := http.NewRequest("GET",
 		"${API_BASE_URL}/gateway/messages?page=1&limit=20", nil)
-	req.Header.Set("x-api-key", os.Getenv("TEXTBEE_API_KEY"))
+	req.Header.Set("x-api-key", os.Getenv("ECOTEXT_API_KEY"))
 
 	res, _ := http.DefaultClient.Do(req)
 	defer res.Body.Close()
@@ -497,7 +497,7 @@ func main() {
 }`,
         sdk: `${SDK_SETUP}
 
-const { data, meta } = await textbee.getMessages({
+const { data, meta } = await client.getMessages({
   page: 1,
   limit: 20,
 })
@@ -505,17 +505,17 @@ const { data, meta } = await textbee.getMessages({
 console.log(data, meta)
 
 // Narrow to one device, or to the recipients of a batch that failed
-await textbee.getMessages({ deviceIds: ['${id}'] })
-await textbee.getMessages({ smsBatchId: 'YOUR_BATCH_ID', status: 'failed' })`,
+await client.getMessages({ deviceIds: ['${id}'] })
+await client.getMessages({ smsBatchId: 'YOUR_BATCH_ID', status: 'failed' })`,
         'python-sdk': `${PYTHON_SDK_SETUP}
 
-page = textbee.get_messages(page=1, limit=20)
+page = client.get_messages(page=1, limit=20)
 
 print(page['data'], page['meta'])
 
 # Narrow to one device, or to the recipients of a batch that failed
-textbee.get_messages(device_ids=['${id}'])
-textbee.get_messages(sms_batch_id='YOUR_BATCH_ID', status='failed')`,
+client.get_messages(device_ids=['${id}'])
+client.get_messages(sms_batch_id='YOUR_BATCH_ID', status='failed')`,
       },
       // Status values match the SMS schema: pending, dispatched, sent,
       // delivered, failed, unknown, received.
@@ -524,7 +524,7 @@ textbee.get_messages(sms_batch_id='YOUR_BATCH_ID', status='failed')`,
     {
       "_id": "665f1c2a9b1e4a0012ab34cd",
       "recipient": "+14155550101",
-      "message": "Hello from textbee",
+      "message": "Hello from ecoTEXT",
       "direction": "sent",
       "status": "delivered",
       "requestedAt": "2026-07-18T09:12:00.000Z",

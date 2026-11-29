@@ -162,7 +162,7 @@ describe('SmsDetailsDialog not sent box', () => {
       errorName: 'SHORT_CODE_CANCELLED',
       errorMessage: 'The phone asked to allow this short code, and someone tapped Cancel.',
       deviceMessage: 'Short code not allowed on this carrier.',
-      docsUrl: 'https://textbee.dev/docs/short-codes',
+      docsUrl: 'https://ecotext.dev/docs/short-codes',
       failedAt: '2026-11-05T09:00:00.000Z',
       issueHistory: [{ code: '7', at: '2026-11-05T09:00:00.000Z', source: 'device' }],
     })
@@ -171,7 +171,7 @@ describe('SmsDetailsDialog not sent box', () => {
     expect(screen.getByText(/someone tapped Cancel/)).toBeTruthy()
     expect(screen.getByText('Phone · code 7 · SHORT_CODE_CANCELLED')).toBeTruthy()
     const link = screen.getByRole('link', { name: /how to fix this/i })
-    expect(link.getAttribute('href')).toBe('https://textbee.dev/docs/short-codes')
+    expect(link.getAttribute('href')).toBe('https://ecotext.dev/docs/short-codes')
     expect(link.getAttribute('target')).toBe('_blank')
     expect(link.getAttribute('rel')).toBe('noopener noreferrer')
     expect(screen.getByText('Text from the phone').closest('details')?.open).toBe(false)

@@ -105,7 +105,7 @@ test('send-sms flow', async ({ page, context }) => {
   await msg.click()
   await pause(page, 350)
   await msg.pressSequentially(
-    'Your textbee code is 481920. It expires in 10 minutes.',
+    'Your ecoTEXT code is 481920. It expires in 10 minutes.',
     { delay: 45 }
   )
   await pause(page, 2000) // let the composed message be read
@@ -208,7 +208,7 @@ test('create a webhook', async ({ page, context }) => {
   await pause(page, 700)
   const url = dialog.getByPlaceholder('https://api.example.com/webhooks')
   await url.click()
-  await url.pressSequentially('https://api.myshop.com/textbee', { delay: 45 })
+  await url.pressSequentially('https://api.myshop.com/ecoTEXT', { delay: 45 })
   await pause(page, 1300)
   await beatClick(page, dialog.getByRole('button', { name: 'Create', exact: true }), 2800)
 })
@@ -276,7 +276,7 @@ test('bulk send', async ({ page, context }) => {
     'Chidi,+15550112233,A-1045,73.20',
     'Dara,+15557654321,A-1046,9.99',
   ].join('\n')
-  const csvPath = join(tmpdir(), 'textbee-bulk-demo.csv')
+  const csvPath = join(tmpdir(), 'ecoTEXT-bulk-demo.csv')
   writeFileSync(csvPath, csv)
   await page.locator('input[type="file"]').first().setInputFiles(csvPath)
   await pause(page, 2400) // parse + preview table

@@ -22,14 +22,14 @@ import com.vernu.sms.AppConstants
 import com.vernu.sms.helpers.SharedPreferenceHelper
 import com.vernu.sms.ui.main.NewMainActivity
 import com.vernu.sms.ui.onboarding.OnboardingActivity
-import com.vernu.sms.ui.theme.TextbeeTheme
+import com.vernu.sms.ui.theme.EcoTextTheme
 
 class SplashActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            TextbeeTheme {
+            EcoTextTheme {
                 SplashContent()
             }
         }
@@ -66,7 +66,7 @@ private fun SplashContent() {
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "textbee",
+                text = "ecoTEXT",
                 style = MaterialTheme.typography.headlineLarge,
                 color = Color.White,
                 fontWeight = FontWeight.Bold

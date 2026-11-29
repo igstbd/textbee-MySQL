@@ -19,9 +19,9 @@ const geistMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
-  title: 'textbee.dev - sms gateway - dashboard',
+  title: 'ecoTEXT - SMS gateway - dashboard',
 
-  metadataBase: new URL('https://textbee.dev'),
+  metadataBase: new URL('https://ecotext.dev'),
 }
 
 export default async function RootLayout({ children }: PropsWithChildren) {

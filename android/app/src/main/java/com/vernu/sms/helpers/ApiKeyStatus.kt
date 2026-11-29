@@ -104,7 +104,7 @@ object ApiKeyStatus {
 
             val builder = NotificationCompat.Builder(context, PermissionFailureNotifier.CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentTitle("textbee needs a new API key")
+                .setContentTitle("ecoTEXT needs a new API key")
                 .setContentText("The API key of this device no longer works. Tap to fix.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_ERROR)

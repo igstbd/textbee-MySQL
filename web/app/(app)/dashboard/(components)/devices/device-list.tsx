@@ -569,7 +569,7 @@ export default function DeviceList() {
                         <p className='flex min-w-0 items-start gap-1.5 text-xs text-destructive'>
                           <KeyRound aria-hidden className='mt-px h-3.5 w-3.5 shrink-0' />
                           <span>
-                            Create a new API key. Then open the textbee app on
+                            Create a new API key. Then open the ecoTEXT app on
                             this phone, enter or scan the new key and save it.
                             If you no longer use this phone, delete it.
                           </span>

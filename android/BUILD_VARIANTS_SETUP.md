@@ -14,7 +14,7 @@ The app now supports two build variants:
 |---------|-----|------|
 | Package Name | `com.vernu.sms.dev` | `com.vernu.sms` |
 | App Name | "SMS Gateway (Dev)" | "SMS Gateway" |
-| API Base URL | `https://api-dev.textbee.dev/api/v1/` | `https://api.textbee.dev/api/v1/` |
+| API Base URL | `https://api.dev.ecotext.dev/api/v1/` | `https://api.ecotext.dev/api/v1/` |
 | Firebase Config | `app/src/dev/google-services.json` | `app/src/prod/google-services.json` |
 | Version Suffix | `-dev` appended | No suffix |
 
@@ -35,13 +35,13 @@ The app now supports two build variants:
 ### 2. API Configuration
 
 The API base URLs are now configured via build variants:
-- **Dev**: `https://api-dev.textbee.dev/api/v1/`
-- **Prod**: `https://api.textbee.dev/api/v1/`
+- **Dev**: `https://api.dev.ecotext.dev/api/v1/`
+- **Prod**: `https://api.ecotext.dev/api/v1/`
 
 To change the dev API URL, edit the `buildConfigField` in `app/build.gradle`:
 ```gradle
 dev {
-    buildConfigField "String", "API_BASE_URL", '"https://api-dev.textbee.dev/api/v1/"'
+    buildConfigField "String", "API_BASE_URL", '"https://api.dev.ecotext.dev/api/v1/"'
 }
 ```
 

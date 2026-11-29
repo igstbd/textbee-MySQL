@@ -132,7 +132,7 @@ class NoticesTest {
             "textbee://device-health" to NoticeAction.DeviceHealth,
             "textbee://add-api-key" to NoticeAction.AddApiKey,
             "textbee://battery-settings" to NoticeAction.BatterySettings,
-            "https://textbee.dev/download" to NoticeAction.Web("https://textbee.dev/download"),
+            "https://ecotext.dev/download" to NoticeAction.Web("https://ecotext.dev/download"),
         )
         for ((url, expected) in links) {
             val notice = parse("""{"id":"n1","text":"Hello","actionLabel":"Open","actionUrl":"$url"}""")!!

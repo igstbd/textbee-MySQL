@@ -1,11 +1,11 @@
-import { Types } from 'mongoose'
+import { createDatabaseId } from '../database/id'
 import { GatewayController } from './gateway.controller'
 import { GatewayService } from './gateway.service'
 
 describe('GatewayController API key recording', () => {
   const deviceId = '507f1f77bcf86cd799439011'
-  const apiKeyId = new Types.ObjectId()
-  const user = { _id: new Types.ObjectId() }
+  const apiKeyId = createDatabaseId()
+  const user = { _id: createDatabaseId() }
   // What AuthGuard leaves on the request for each kind of sign-in
   const apiKeyRequest = { user, apiKey: { _id: apiKeyId, user: user._id } }
   const sessionRequest = { user }
@@ -108,7 +108,7 @@ describe('GatewayController API key recording', () => {
 
 describe('GatewayController send request details', () => {
   const deviceId = '507f1f77bcf86cd799439011'
-  const apiKeyId = new Types.ObjectId()
+  const apiKeyId = createDatabaseId()
   const body = { message: 'Hi', recipients: ['+15555550123'] } as any
 
   const setup = () => {

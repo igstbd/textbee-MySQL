@@ -1,10 +1,10 @@
-import { Types } from 'mongoose'
+import { createDatabaseId } from '../database/id'
 import { BillingService, PolarSubscriptionSync } from './billing.service'
 import { decideSync, snapshotHasEnded } from './polar-subscription-sync'
 
 // A small in-memory stand-in for the subscriptions collection, enough for the
 // queries switchPlan runs, so event sequences can be replayed against it. It
-// enforces the unique { polarSubscriptionId, plan } index like Mongo does.
+// enforces the unique { polarSubscriptionId, plan } index like MySQL does.
 
 type Row = Record<string, any>
 
@@ -20,7 +20,6 @@ function matches(row: Row, query: Row): boolean {
     if (
       condition &&
       typeof condition === 'object' &&
-      !(condition instanceof Types.ObjectId) &&
       !(condition instanceof Date)
     ) {
       if (condition._type === 'in') {
@@ -57,7 +56,7 @@ class FakeSubscriptionRepository {
   ignoreNextUpdate = false
 
   seed(...rows: Row[]) {
-    for (const row of rows) this.rows.push({ _id: new Types.ObjectId(), ...row })
+    for (const row of rows) this.rows.push({ _id: createDatabaseId(), ...row })
     return this
   }
 
@@ -525,7 +524,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   })
 
   it('keeps the row of this event when two live rows have no event time', async () => {
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('pro')._id, isActive: true, status: 'active', polarSubscriptionId: 'sub_A', polarProductId: 'prod_pro_m' })
+    subs.seed({ user: userId, plan: plan('pro')._id, isActive: true, status: 'active', polarSubscriptionId: 'sub_A', polarProductId: 'prod_pro_m' })
     // A concurrent writer reactivates the Pro row right after the history step.
     subs.ignoreNextUpdate = true
 
@@ -547,7 +546,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   })
 
   it('marks a row set outside Polar as replaced by a purchase', async () => {
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('custom0')._id, isActive: true, status: 'active' })
+    subs.seed({ user: userId, plan: plan('custom0')._id, isActive: true, status: 'active' })
 
     await service.switchPlan(event())
 
@@ -623,7 +622,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   })
 
   it('ends a row stored before ids were kept, and links it', async () => {
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('pro')._id, isActive: true, status: 'active', subscriptionStartDate: t('2031-08-13T04:13:05Z') })
+    subs.seed({ user: userId, plan: plan('pro')._id, isActive: true, status: 'active', subscriptionStartDate: t('2031-08-13T04:13:05Z') })
 
     await service.switchPlan(revoked())
 
@@ -633,7 +632,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   })
 
   it('replaces a plan set by hand when the user buys one', async () => {
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('custom0')._id, isActive: true, assignedBy: 'admin@example.com' })
+    subs.seed({ user: userId, plan: plan('custom0')._id, isActive: true, assignedBy: 'admin@example.com' })
 
     await service.switchPlan(event())
 
@@ -642,7 +641,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   })
 
   it('keeps a plan an admin set on a Polar subscription through renewals', async () => {
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('custom0')._id, isActive: true, status: 'active', polarSubscriptionId: 'sub_A', polarProductId: 'prod_pro_y' })
+    subs.seed({ user: userId, plan: plan('custom0')._id, isActive: true, status: 'active', polarSubscriptionId: 'sub_A', polarProductId: 'prod_pro_y' })
 
     await service.switchPlan(event({ newPlanPolarProductId: 'prod_pro_y', recurringInterval: 'year', currentPeriodEnd: t('2032-12-25T00:00:00Z') }))
 
@@ -652,7 +651,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   })
 
   it('drops the hand-set plan when the user changes product', async () => {
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('custom0')._id, isActive: true, status: 'active', polarSubscriptionId: 'sub_A', polarProductId: 'prod_pro_y' })
+    subs.seed({ user: userId, plan: plan('custom0')._id, isActive: true, status: 'active', polarSubscriptionId: 'sub_A', polarProductId: 'prod_pro_y' })
 
     await service.switchPlan(event({ newPlanPolarProductId: 'prod_scale_y' }))
 
@@ -660,7 +659,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   })
 
   it('ends a hand-set plan when its Polar subscription ends', async () => {
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('custom0')._id, isActive: true, status: 'active', polarSubscriptionId: 'sub_A', polarProductId: 'prod_pro_y' })
+    subs.seed({ user: userId, plan: plan('custom0')._id, isActive: true, status: 'active', polarSubscriptionId: 'sub_A', polarProductId: 'prod_pro_y' })
 
     await service.switchPlan(revoked({ newPlanPolarProductId: 'prod_pro_y' }))
 
@@ -718,9 +717,9 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   })
 
   it('does not hand over to an ended, hand-set or legacy history row', async () => {
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('custom0')._id, isActive: false, assignedBy: 'admin@example.com' })
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('custom0')._id, isActive: false, status: 'active', polarSubscriptionId: 'sub_history' })
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('pro')._id, isActive: false, status: 'canceled', polarSubscriptionId: 'sub_gone' })
+    subs.seed({ user: userId, plan: plan('custom0')._id, isActive: false, assignedBy: 'admin@example.com' })
+    subs.seed({ user: userId, plan: plan('custom0')._id, isActive: false, status: 'active', polarSubscriptionId: 'sub_history' })
+    subs.seed({ user: userId, plan: plan('pro')._id, isActive: false, status: 'canceled', polarSubscriptionId: 'sub_gone' })
     await service.switchPlan(event())
     await service.switchPlan(revoked())
 
@@ -728,7 +727,7 @@ describe('BillingService.switchPlan - Polar event sequences', () => {
   })
 
   it('does not take a live row without an id for an unrelated old purchase', async () => {
-    subs.seed({ user: new Types.ObjectId(userId), plan: plan('pro')._id, isActive: true, status: 'active', subscriptionStartDate: t('2031-03-01T00:00:00Z') })
+    subs.seed({ user: userId, plan: plan('pro')._id, isActive: true, status: 'active', subscriptionStartDate: t('2031-03-01T00:00:00Z') })
 
     await service.switchPlan(revoked({ polarSubscriptionId: 'sub_old' }))
 

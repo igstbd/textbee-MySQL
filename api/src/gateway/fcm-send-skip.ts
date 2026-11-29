@@ -9,7 +9,7 @@ function parseIdList(envKey: string): string[] {
     .filter(Boolean)
 }
 
-// Accepts a string, an ObjectId, or a populated document
+// Accepts a string id or a row with its own _id
 function normalizeId(value: unknown): string {
   if (!value) return ''
   const id = (value as { _id?: unknown })?._id ?? value

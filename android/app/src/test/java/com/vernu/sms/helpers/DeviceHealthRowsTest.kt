@@ -30,7 +30,7 @@ class DeviceHealthRowsTest {
         val noReceive = allGood.copy(hasReceiveSmsPermission = false)
         val on = DeviceHealthRows.build(inputs(noReceive).copy(receiveSmsEnabled = true)).first { it.id == "permission_receive_sms" }
         assertEquals(HealthStatus.RED, on.status)
-        assertEquals("Not allowed. textbee cannot receive SMS.", on.detail)
+        assertEquals("Not allowed. ecoTEXT cannot receive SMS.", on.detail)
         assertEquals(HealthAction.GRANT_SMS, on.action)
         assertTrue(on.countsAsIssue)
 
@@ -73,9 +73,9 @@ class DeviceHealthRowsTest {
     fun missingSendSmsOnAndroid15MentionsRestrictedSettings() {
         val noSend = allGood.copy(hasSendSmsPermission = false)
         val row35 = DeviceHealthRows.build(inputs(noSend).copy(sdkInt = 35)).first { it.id == "permission_send_sms" }
-        assertTrue(row35.detail.startsWith("Not allowed. textbee cannot send SMS."))
+        assertTrue(row35.detail.startsWith("Not allowed. ecoTEXT cannot send SMS."))
         assertTrue(row35.detail.contains("restricted settings"))
-        assertEquals("Not allowed. textbee cannot send SMS.",
+        assertEquals("Not allowed. ecoTEXT cannot send SMS.",
             DeviceHealthRows.build(inputs(noSend).copy(sdkInt = 34)).first { it.id == "permission_send_sms" }.detail)
     }
 
@@ -101,13 +101,13 @@ class DeviceHealthRowsTest {
                     assertEquals(label, if (granted) "Allowed" else detail, item.detail)
                     assertEquals(label, if (granted) HomeCard.NONE else home, item.homeCard)
                 }
-                check(items[0], send, HealthStatus.RED, "Not allowed. textbee cannot send SMS.", HomeCard.RED)
-                if (receiveOn) check(items[1], receive, HealthStatus.RED, "Not allowed. textbee cannot receive SMS.", HomeCard.RED)
+                check(items[0], send, HealthStatus.RED, "Not allowed. ecoTEXT cannot send SMS.", HomeCard.RED)
+                if (receiveOn) check(items[1], receive, HealthStatus.RED, "Not allowed. ecoTEXT cannot receive SMS.", HomeCard.RED)
                 else check(items[1], receive, HealthStatus.AMBER, "Not allowed. Needed only when receive SMS is on.", HomeCard.NONE)
                 check(items[2], phone, HealthStatus.AMBER,
                     "Not allowed. Needed to choose a SIM and to report which SIM was used.", HomeCard.AMBER)
                 check(items[3], notifications, HealthStatus.AMBER,
-                    "Not allowed. textbee cannot show that it is running, and Android stops it sooner in the background.", HomeCard.NONE)
+                    "Not allowed. ecoTEXT cannot show that it is running, and Android stops it sooner in the background.", HomeCard.NONE)
 
                 // The badge counts red permission rows only
                 val expectedRed = listOf(!send, !receive && receiveOn).count { it }

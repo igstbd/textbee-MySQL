@@ -311,7 +311,11 @@ function isNewDevice(createdAt: Date | undefined, now: Date): boolean {
   return isWithin(createdAt, now, NEW_DEVICE_WINDOW_MS)
 }
 
-function isWithin(time: Date | undefined, now: Date, windowMs: number): boolean {
-  if (!(time instanceof Date) || Number.isNaN(time.getTime())) return false
-  return now.getTime() - time.getTime() < windowMs
+function isWithin(time: Date | string | undefined, now: Date, windowMs: number): boolean {
+  // JSON columns return their dates as ISO strings, while freshly written
+  // values may still be Date objects, so both shapes are accepted here.
+  const at =
+    time instanceof Date ? time : typeof time === 'string' ? new Date(time) : undefined
+  if (!at || Number.isNaN(at.getTime())) return false
+  return now.getTime() - at.getTime() < windowMs
 }

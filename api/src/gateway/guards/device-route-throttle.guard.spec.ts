@@ -7,7 +7,7 @@ import {
   ThrottlerStorage,
   getStorageToken,
 } from '@nestjs/throttler'
-import { Types } from 'mongoose'
+import { createDatabaseId } from '../../database/id'
 import request from 'supertest'
 import { AuthService } from '../../auth/auth.service'
 import {
@@ -78,7 +78,7 @@ describe('DeviceRouteThrottleGuard keys', () => {
     class SecondController {
       report() {}
     }
-    const id = new Types.ObjectId().toHexString()
+    const id = createDatabaseId()
 
     await guard.canActivate(
       contextFor(FirstController, FirstController.prototype.report, id),
@@ -95,7 +95,7 @@ describe('DeviceRouteThrottleGuard keys', () => {
 
   it.each([
     ['missing', undefined],
-    ['not an ObjectId', 'not-a-device'],
+    ['not a database id', 'not-a-device'],
     ['too long', 'a'.repeat(25)],
   ])(
     'lets a request with an id that is %s through without counting it',
@@ -117,17 +117,17 @@ describe('DeviceRouteThrottleGuard keys', () => {
 // The real controller with the real guard order: global IP guard, then
 // AuthGuard, CanModifyDevice and DeviceRouteThrottleGuard
 describe('device route request limits', () => {
-  const owner = new Types.ObjectId()
-  const otherUser = new Types.ObjectId()
-  const deviceA = new Types.ObjectId().toHexString()
-  const deviceB = new Types.ObjectId().toHexString()
-  const otherUsersDevice = new Types.ObjectId().toHexString()
+  const owner = createDatabaseId()
+  const otherUser = createDatabaseId()
+  const deviceA = createDatabaseId()
+  const deviceB = createDatabaseId()
+  const otherUsersDevice = createDatabaseId()
   const deviceOwners: Record<string, string> = {
     [deviceA]: String(owner),
     [deviceB]: String(owner),
     [otherUsersDevice]: String(otherUser),
   }
-  const apiKeys: Record<string, Types.ObjectId> = {
+  const apiKeys: Record<string, string> = {
     'key-owner': owner,
     'key-other': otherUser,
   }
@@ -161,9 +161,9 @@ describe('device route request limits', () => {
           provide: GatewayService,
           useValue: {
             getDeviceById: jest.fn(async (id: string, userId: string) =>
-              deviceOwners[new Types.ObjectId(id).toHexString()] ===
+              deviceOwners[String(id).toLowerCase()] ===
               String(userId)
-                ? { _id: id }
+                ? { _id: String(id).toLowerCase() }
                 : null,
             ),
             updateSMSStatus: jest.fn().mockResolvedValue({ success: true }),
@@ -176,7 +176,7 @@ describe('device route request limits', () => {
           useValue: {
             verifyApiKey: jest.fn(async (key: string) =>
               apiKeys[key]
-                ? { _id: new Types.ObjectId(), user: apiKeys[key] }
+                ? { _id: createDatabaseId(), user: apiKeys[key] }
                 : null,
             ),
             trackAccessLog: jest.fn(),
@@ -261,9 +261,9 @@ describe('device route request limits', () => {
   )
 
   it('caps requests from one IP at the route limit, whatever device id they name', async () => {
-    await repeat(PER_IP, () => statusReport(new Types.ObjectId().toHexString()))
+    await repeat(PER_IP, () => statusReport(createDatabaseId()))
 
-    const res = await statusReport(new Types.ObjectId().toHexString())
+    const res = await statusReport(createDatabaseId())
     expect(res.status).toBe(429)
     expect(deviceCounts()).toHaveLength(0)
     // Every id shared one IP key

@@ -2,7 +2,7 @@
 // outside this repository.
 //
 // These exist as shared pure functions because both apps have to count usage the
-// same way and they never call each other. The count itself is one line of Mongo
+// same way and they never call each other. The count itself is one SQL query
 // in each repo; the part that could silently drift is where the window starts,
 // so that part lives here and is pinned by the conformance fixture.
 //

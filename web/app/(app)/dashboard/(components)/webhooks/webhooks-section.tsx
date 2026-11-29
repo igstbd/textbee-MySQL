@@ -151,10 +151,10 @@ export default function WebhooksSection() {
             <>
               Need more? Contact{' '}
               <a
-                href='mailto:support@textbee.dev'
+                href='mailto:support@ecotext.dev'
                 className='font-medium text-foreground underline underline-offset-4'
               >
-                support@textbee.dev
+                support@ecotext.dev
               </a>
               .
             </>

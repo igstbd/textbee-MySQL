@@ -37,11 +37,7 @@ export class UsersService {
         : `user.${field === '_id' ? '_id' : field}`
       const parameter = `value_${field.replaceAll('.', '_')}`
       const path = `$.${nested.join('.')}`
-      const objectIdLike = rawValue as { toHexString?: () => string } | null
-      const value =
-        objectIdLike && typeof objectIdLike.toHexString === 'function'
-          ? objectIdLike.toHexString()
-          : rawValue
+      const value = rawValue
 
       if (isJsonPath) {
         query.setParameter(`path_${field.replaceAll('.', '_')}`, path)

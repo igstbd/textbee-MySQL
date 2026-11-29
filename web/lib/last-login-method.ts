@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 
 export type LoginMethod = 'google' | 'password'
 
-const STORAGE_KEY = 'textbee.lastLoginMethod'
+const STORAGE_KEY = 'ecoTEXT.lastLoginMethod'
 
 // Storage can throw when blocked, and login must work without it.
 export function readLastLoginMethod(): LoginMethod | null {

@@ -187,7 +187,7 @@ export default function RecipientInput({
                 ? `${shortCodes[0]} is a short code.`
                 : `${shortCodes.join(', ')} are short codes.`}{' '}
               The phone may ask you to allow the message, and your carrier may
-              charge for it. Keep the phone nearby and tap Send, or set textbee
+              charge for it. Keep the phone nearby and tap Send, or set ecoTEXT
               to Always allow in Android settings, Special app access, Premium SMS
               access.
             </span>

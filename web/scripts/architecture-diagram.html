@@ -4,12 +4,12 @@
 <head>
 <meta charset="utf-8">
 <style>
-  :root { --ink: #1f2937; --line: #374151; --muted: #4b5563; --accent: #f97316; }
+  :root { --ink: #1f2937; --line: #374151; --muted: #4b5563; --accent: #10b981; }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: #fff; }
   body { width: 1800px; height: 870px; position: relative; font-family: Inter, -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; color: var(--ink); }
-  .region { position: absolute; border: 2px dashed #fdba74; border-radius: 24px; background: #fffaf5; }
-  .region .tag { position: absolute; left: 24px; top: 14px; font-size: 19px; font-weight: 600; color: #c2410c; letter-spacing: 0.01em; }
+  .region { position: absolute; border: 2px dashed #6ee7b7; border-radius: 24px; background: #f0fdf4; }
+  .region .tag { position: absolute; left: 24px; top: 14px; font-size: 19px; font-weight: 600; color: #047857; letter-spacing: 0.01em; }
   .box { position: absolute; border: 2.5px solid var(--line); border-radius: 18px; background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 20px; }
   .box .icon { margin-bottom: 14px; }
   .box .icons { display: flex; align-items: center; gap: 18px; margin-bottom: 14px; }
@@ -21,7 +21,7 @@
   .node .name { margin-top: 10px; font-size: 26px; font-weight: 600; line-height: 1.2; }
   svg.wire { position: absolute; inset: 0; width: 1800px; height: 870px; pointer-events: none; }
   .logo { width: 72px; height: 72px; }
-  .pill { white-space: nowrap; margin-top: 16px; font-size: 18px; font-weight: 600; color: #c2410c; background: #fff7ed; border: 1.5px solid #fdba74; border-radius: 999px; padding: 6px 14px; }
+  .pill { white-space: nowrap; margin-top: 16px; font-size: 18px; font-weight: 600; color: #047857; background: #ecfdf5; border: 1.5px solid #6ee7b7; border-radius: 999px; padding: 6px 14px; }
 </style>
 </head>
 <body>
@@ -42,10 +42,10 @@
   <div class="stack" style="margin-top:4px;">Next.js, React</div>
 </div>
 
-<!-- textbee API -->
+<!-- ecoTEXT API -->
 <div class="box" style="left:560px; top:70px; width:280px; height:460px;">
   <img class="icon logo" src="../public/images/logo.png" alt="">
-  <div class="title">textbee API</div>
+  <div class="title">ecoTEXT API</div>
   <div class="stack">NestJS<br>MySQL</div>
 </div>
 
@@ -56,7 +56,7 @@
   <div class="stack">MySQL job queue</div>
 </div>
 
-<!-- textbee Android app -->
+<!-- ecoTEXT Android app -->
 <div class="box" style="left:1340px; top:70px; width:300px; height:460px;">
   <div class="icons">
     <img class="logo" src="../public/images/logo.png" alt="">
@@ -67,7 +67,7 @@
       <circle cx="24" cy="36" r="2.6" fill="#fff"/><circle cx="40" cy="36" r="2.6" fill="#fff"/>
     </svg>
   </div>
-  <div class="title">textbee<br>Android app</div>
+  <div class="title">ecoTEXT<br>Android app</div>
   <div class="stack">Kotlin<br>Jetpack Compose</div>
   <div class="pill">your phone, your SIM card</div>
 </div>
@@ -111,29 +111,29 @@
 <svg class="wire" viewBox="0 0 1800 870">
   <defs>
     <marker id="ao" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M2 1 L10 6 L2 11" fill="none" stroke="#f97316" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M2 1 L10 6 L2 11" fill="none" stroke="#10b981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
     <marker id="aos" markerWidth="12" markerHeight="12" refX="2" refY="6" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M10 1 L2 6 L10 11" fill="none" stroke="#f97316" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M10 1 L2 6 L10 11" fill="none" stroke="#10b981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
     <marker id="ag" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M2 1 L10 6 L2 11" fill="none" stroke="#4b5563" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
   </defs>
   <!-- your app -> api -->
-  <line x1="310" y1="210" x2="548" y2="210" stroke="#f97316" stroke-width="3.5" marker-end="url(#ao)"/>
+  <line x1="310" y1="210" x2="548" y2="210" stroke="#10b981" stroke-width="3.5" marker-end="url(#ao)"/>
   <!-- dashboard -> api -->
-  <line x1="310" y1="450" x2="548" y2="450" stroke="#f97316" stroke-width="3.5" marker-end="url(#ao)"/>
+  <line x1="310" y1="450" x2="548" y2="450" stroke="#10b981" stroke-width="3.5" marker-end="url(#ao)"/>
   <!-- api -> queue -->
-  <line x1="850" y1="250" x2="968" y2="250" stroke="#f97316" stroke-width="3.5" marker-end="url(#ao)"/>
+  <line x1="850" y1="250" x2="968" y2="250" stroke="#10b981" stroke-width="3.5" marker-end="url(#ao)"/>
   <!-- queue -> android (push) -->
-  <line x1="1210" y1="250" x2="1328" y2="250" stroke="#f97316" stroke-width="3.5" marker-end="url(#ao)"/>
+  <line x1="1210" y1="250" x2="1328" y2="250" stroke="#10b981" stroke-width="3.5" marker-end="url(#ao)"/>
   <!-- android -> api (status, received) -->
   <line x1="1330" y1="460" x2="852" y2="460" stroke="#4b5563" stroke-width="3" marker-end="url(#ag)"/>
   <!-- android <-> carrier (down) -->
-  <line x1="1490" y1="540" x2="1490" y2="638" stroke="#f97316" stroke-width="3.5" marker-start="url(#aos)" marker-end="url(#ao)"/>
+  <line x1="1490" y1="540" x2="1490" y2="638" stroke="#10b981" stroke-width="3.5" marker-start="url(#aos)" marker-end="url(#ao)"/>
   <!-- carrier <-> recipient -->
-  <line x1="1582" y1="720" x2="1638" y2="720" stroke="#f97316" stroke-width="3.5" marker-start="url(#aos)" marker-end="url(#ao)"/>
+  <line x1="1582" y1="720" x2="1638" y2="720" stroke="#10b981" stroke-width="3.5" marker-start="url(#aos)" marker-end="url(#ao)"/>
   <!-- api -> your server (webhooks) -->
   <line x1="700" y1="542" x2="700" y2="678" stroke="#4b5563" stroke-width="3" marker-end="url(#ag)"/>
 </svg>

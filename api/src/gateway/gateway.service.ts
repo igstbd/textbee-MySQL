@@ -13,7 +13,7 @@ import {
   HeartbeatInputDTO,
   HeartbeatResponseDTO,
 } from './gateway.dto'
-import { User } from '../users/schemas/user.schema'
+import { UserEntity } from '../database/entities/user.entity'
 import { AuthService } from '../auth/auth.service'
 import { SMSType } from './sms-type.enum'
 import { BatchResponse, Message } from 'firebase-admin/messaging'
@@ -145,7 +145,6 @@ import {
 // Tries before a report that keeps losing races keeps only its history entry
 const STATUS_REPORT_TRIES = 3
 
-// A null projection defeats mongoose's projection inference without strictNullChecks
 type LeanSMS = SmsEntity & { _id: string }
 
 const STATUS_EVENTS: Record<string, WebhookEvent> = {
@@ -168,7 +167,7 @@ function notRecordedYet(entries: ErrorHistoryEntry[], report: StatusReport) {
   }
 }
 
-// device.user is a ref, so it is an ObjectId unless the query populated it.
+// device.user is an id unless the query populated it.
 function userIdOf(user: any) {
   return user?._id ?? user
 }
@@ -287,13 +286,11 @@ export class GatewayService {
 
   async registerDevice(
     input: RegisterDeviceInputDTO,
-    user: User,
+    user: UserEntity,
     apiKeyId?: unknown,
   ): Promise<any> {
-    // Mongoose 9.6's strict types collide on the reserved `model` field name
-    // (it expects Mongoose's `Model<any>` shape, not the device's `model`
-    // schema field). Cast the filter to bypass the type check; runtime
-    // behavior is unchanged.
+    // The filter is built as a plain object so the reserved `model` field name
+    // is always the device field the caller sent.
     const deviceFilter = {
       user: user._id,
       model: input.model,
@@ -412,7 +409,7 @@ export class GatewayService {
     }
   }
 
-  async getDevicesForUser(user: User): Promise<any> {
+  async getDevicesForUser(user: UserEntity): Promise<any> {
     // Exclude the push credential and hardware serial from the client response.
     const devices = await this.deviceModel.find(
       { user: user._id },
@@ -455,7 +452,7 @@ export class GatewayService {
 
   // Picks the device a deviceless send should go out from. An explicit id is
   // authorized here because the route has no :id param for CanModifyDevice.
-  async resolveSenderDevice(user: User, deviceId?: string): Promise<any> {
+  async resolveSenderDevice(user: UserEntity, deviceId?: string): Promise<any> {
     // An empty or malformed id must 400, not silently fall back to another device
     if (deviceId != null) {
       if (!isDatabaseId(deviceId)) {
@@ -693,8 +690,8 @@ export class GatewayService {
     return update
   }
 
-  // Mongoose drops undefined keys from $set, so clearing an invalidation
-  // needs $unset. Any reported token clears it, changed or not.
+  // Undefined keys are not written, so clearing an invalidation needs
+  // $unset. Any reported token clears it, changed or not.
   private tokenUpdate(
     device: { fcmTokenInvalidatedAt?: Date },
     fcmToken: string | undefined,
@@ -1029,7 +1026,7 @@ export class GatewayService {
         }
       : undefined
 
-    let smsBatch: SMSBatch
+    let smsBatch: SmsBatchEntity
 
     try {
       smsBatch = await this.smsBatchModel.create({
@@ -1687,7 +1684,7 @@ export class GatewayService {
     const sender = typeof dto.sender === 'string' ? dto.sender : ''
     const message = typeof dto.message === 'string' ? dto.message : ''
 
-    // Deduplication: Check for existing SMS with same device, sender, message, and receivedAt (within ±5 seconds tolerance)
+    // Deduplication: Check for existing SMS with same device, sender, message, and receivedAt (within Â±5 seconds tolerance)
     const toleranceMs = 5000 // 5 seconds
     const toleranceStart = new Date(receivedAt.getTime() - toleranceMs)
     const toleranceEnd = new Date(receivedAt.getTime() + toleranceMs)
@@ -1794,7 +1791,7 @@ export class GatewayService {
         path: 'device',
         select: '_id name brand model buildId enabled',
       })
-      .lean() // Use lean() to return plain JavaScript objects instead of Mongoose documents
+      .lean()
 
     // Calculate pagination metadata
     const totalPages = Math.ceil(total / limit)
@@ -1869,7 +1866,7 @@ export class GatewayService {
         path: 'device',
         select: '_id name brand model buildId enabled',
       })
-      .lean() // Use lean() to return plain JavaScript objects instead of Mongoose documents
+      .lean()
 
     // Calculate pagination metadata
     const totalPages = Math.ceil(total / limit)
@@ -1889,7 +1886,7 @@ export class GatewayService {
   // devices: messages from deleted devices keep a dangling ref and must not
   // surface (a future includeDeleted widens this same $in from tombstones).
   async getMessagesForUser(
-    user: User,
+    user: UserEntity,
     filters: ParsedMessageQuery,
     page = 1,
     limit = 50,
@@ -2356,7 +2353,7 @@ export class GatewayService {
     }
   }
 
-  async getStatsForUser(user: User) {
+  async getStatsForUser(user: UserEntity) {
     const devices = await this.deviceModel.find({ user: user._id })
     const apiKeys = await this.authService.getUserApiKeys(user)
 
@@ -2379,7 +2376,7 @@ export class GatewayService {
     }
   }
 
-  async getSmsPermissionStatus(user: User) {
+  async getSmsPermissionStatus(user: UserEntity) {
     return loadSmsPermissionStatus(
       this.smsRepository,
       this.deviceRepository,

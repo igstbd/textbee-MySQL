@@ -1,12 +1,14 @@
-import { InjectModel } from '@nestjs/mongoose'
-import { Model } from 'mongoose'
+import { Inject, Logger, OnModuleInit } from '@nestjs/common'
 import * as firebaseAdmin from 'firebase-admin'
-import { Device } from '../schemas/device.schema'
-import { SMS } from '../schemas/sms.schema'
+import { DeviceEntity, SmsEntity } from '../../database/entities/gateway.entity'
+import {
+  GATEWAY_DEVICE_MODEL,
+  GATEWAY_SMS_MODEL,
+  MysqlModel,
+} from '../mysql-model'
 import { UsersService } from '../../users/users.service'
 import { WebhookService } from '../../webhook/webhook.service'
 import { WebhookEvent } from '../../webhook/webhook-event.enum'
-import { Logger, OnModuleInit } from '@nestjs/common'
 import {
   BackgroundJobHandlerContext,
   BackgroundQueueService,
@@ -170,8 +172,10 @@ export class SmsQueueProcessor implements OnModuleInit {
   private readonly logger = new Logger(SmsQueueProcessor.name)
 
   constructor(
-    @InjectModel(Device.name) private deviceModel: Model<Device>,
-    @InjectModel(SMS.name) private smsModel: Model<SMS>,
+    @Inject(GATEWAY_DEVICE_MODEL)
+    private deviceModel: MysqlModel<DeviceEntity>,
+    @Inject(GATEWAY_SMS_MODEL)
+    private smsModel: MysqlModel<SmsEntity>,
     private webhookService: WebhookService,
     private usersService: UsersService,
     private batchStatus: SmsBatchStatusService,
@@ -631,8 +635,8 @@ export class SmsQueueProcessor implements OnModuleInit {
       )
     }
 
-    const wonIds = new Set(won.map((row) => String(row._id)))
-    const leasedSmsIds = new Set(
+    const wonIds = new Set<string>(won.map((row) => String(row._id)))
+    const leasedSmsIds = new Set<string>(
       won
         .filter((row) => (row as any).metadata?.claimableAt)
         .map((row) => String(row._id)),

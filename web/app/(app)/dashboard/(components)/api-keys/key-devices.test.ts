@@ -4,13 +4,13 @@ import { keyDevicesWarning, lastSeenLabel } from './key-devices'
 describe('keyDevicesWarning', () => {
   it('speaks of one device in the singular', () => {
     expect(keyDevicesWarning(1)).toBe(
-      '1 device used this key in the last 7 days. It stops working with textbee until you enter a new key in the textbee app on it.'
+      '1 device used this key in the last 7 days. It stops working with ecoTEXT until you enter a new key in the ecoTEXT app on it.'
     )
   })
 
   it('counts several devices', () => {
     expect(keyDevicesWarning(2)).toBe(
-      '2 devices used this key in the last 7 days. They stop working with textbee until you enter a new key in the textbee app on each one.'
+      '2 devices used this key in the last 7 days. They stop working with ecoTEXT until you enter a new key in the ecoTEXT app on each one.'
     )
   })
 })

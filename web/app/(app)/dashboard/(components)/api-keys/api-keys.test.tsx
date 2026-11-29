@@ -36,7 +36,7 @@ const key = (over: Partial<ApiKey>): ApiKey => ({
 })
 
 const TWO_DEVICES =
-  '2 devices used this key in the last 7 days. They stop working with textbee until you enter a new key in the textbee app on each one.'
+  '2 devices used this key in the last 7 days. They stop working with ecoTEXT until you enter a new key in the ecoTEXT app on each one.'
 
 const openRevokeDialog = async () => {
   const user = userEvent.setup()
@@ -115,7 +115,7 @@ describe('ApiKeys revoke dialog', () => {
     const { dialog } = await openRevokeDialog()
     expect(
       await within(dialog).findByText(
-        '1 device used this key in the last 7 days. It stops working with textbee until you enter a new key in the textbee app on it.'
+        '1 device used this key in the last 7 days. It stops working with ecoTEXT until you enter a new key in the ecoTEXT app on it.'
       )
     ).toBeInTheDocument()
     expect(within(dialog).getByText('Unnamed device')).toBeInTheDocument()

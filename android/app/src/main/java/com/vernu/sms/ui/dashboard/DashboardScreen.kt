@@ -109,7 +109,7 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "textbee.dev",
+                                text = "ecoTEXT",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -154,7 +154,7 @@ fun DashboardScreen(
                         DashboardBanner(
                             tone = BannerTone.ERROR,
                             title = null,
-                            lines = listOf("The API key of this device no longer works. textbee cannot report or receive messages."),
+                            lines = listOf("The API key of this device no longer works. ecoTEXT cannot report or receive messages."),
                             actionLabel = "Add API key",
                             onAction = { openAddApiKey() }
                         )
@@ -691,7 +691,7 @@ private fun SubscriptionCard(
                         if (isFree) {
                             OutlinedButton(
                                 onClick = {
-                                    Links.open(context, "https://textbee.dev/pricing?ref=android-dashboard")
+                                    Links.open(context, "https://ecotext.dev/pricing?ref=android-dashboard")
                                 }
                             ) {
                                 Text("Upgrade")
@@ -699,7 +699,7 @@ private fun SubscriptionCard(
                         } else {
                             TextButton(
                                 onClick = {
-                                    Links.open(context, "https://app.textbee.dev/dashboard/account")
+                                    Links.open(context, "https://app.ecotext.dev/dashboard/account")
                                 }
                             ) {
                                 Text("Manage")
@@ -800,7 +800,7 @@ private fun QuickActionsSection() {
         ) {
             OutlinedButton(
                 onClick = {
-                    Links.open(context, "https://app.textbee.dev/dashboard")
+                    Links.open(context, "https://app.ecotext.dev/dashboard")
                 },
                 modifier = Modifier.weight(1f)
             ) {
@@ -810,7 +810,7 @@ private fun QuickActionsSection() {
             }
             OutlinedButton(
                 onClick = {
-                    Links.open(context, "https://textbee.dev/docs")
+                    Links.open(context, "https://ecotext.dev/docs")
                 },
                 modifier = Modifier.weight(1f)
             ) {

@@ -1,4 +1,3 @@
-import { Types } from 'mongoose'
 import {
   FCM_SEND_SKIPPED_ERROR_CODE,
   shouldSkipFcmSend,
@@ -49,12 +48,12 @@ describe('fcm-send-skip', () => {
       expect(shouldSkipFcmSend(userId, deviceId)).toBe(false)
     })
 
-    it('accepts an ObjectId or a populated document', () => {
+    it('accepts a string id or a row with its own _id', () => {
       process.env.FCM_SEND_SKIP_USER_IDS = userId
 
-      expect(shouldSkipFcmSend(new Types.ObjectId(userId), deviceId)).toBe(true)
+      expect(shouldSkipFcmSend(userId, deviceId)).toBe(true)
       expect(
-        shouldSkipFcmSend({ _id: new Types.ObjectId(userId) }, deviceId),
+        shouldSkipFcmSend({ _id: userId }, deviceId),
       ).toBe(true)
     })
 

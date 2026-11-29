@@ -113,7 +113,7 @@ async function fillSendSms(page: Page) {
   await to.press('Enter')
   await page
     .locator('#sms-message')
-    .fill('Your textbee code is 481920. It expires in 10 minutes.')
+    .fill('Your ecoTEXT code is 481920. It expires in 10 minutes.')
   await page.locator('#sms-message').blur()
 }
 

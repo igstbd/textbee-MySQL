@@ -26,14 +26,13 @@ export class DeviceEntity {
   enabled: boolean
   @Column({ name: 'is_default', type: 'boolean', default: false })
   isDefault: boolean
-  @Column({ name: 'fcm_token', type: 'text', nullable: true, select: false })
+  @Column({ name: 'fcm_token', type: 'text', nullable: true })
   fcmToken?: string
   @Column({
     name: 'fcm_token_updated_at',
     type: 'datetime',
     precision: 3,
     nullable: true,
-    select: false,
   })
   fcmTokenUpdatedAt?: Date
   @Column({
@@ -41,7 +40,6 @@ export class DeviceEntity {
     type: 'datetime',
     precision: 3,
     nullable: true,
-    select: false,
   })
   fcmTokenInvalidatedAt?: Date
   @Column({
@@ -49,7 +47,6 @@ export class DeviceEntity {
     type: 'varchar',
     length: 255,
     nullable: true,
-    select: false,
   })
   fcmTokenInvalidReason?: string
 
@@ -61,7 +58,7 @@ export class DeviceEntity {
   model?: string
   @Column({ type: 'varchar', length: 255, nullable: true })
   name?: string
-  @Column({ type: 'varchar', length: 255, nullable: true, select: false })
+  @Column({ type: 'varchar', length: 255, nullable: true })
   serial?: string
   @Column({ name: 'build_id', type: 'varchar', length: 255, nullable: true })
   buildId?: string
@@ -136,7 +133,6 @@ export class DeviceEntity {
     name: 'config_overrides',
     type: 'json',
     nullable: true,
-    select: false,
   })
   configOverrides?: Record<string, unknown>
   @Column({
@@ -144,7 +140,6 @@ export class DeviceEntity {
     type: 'datetime',
     precision: 3,
     nullable: true,
-    select: false,
   })
   lastPendingPollAt?: Date
   @Column({
@@ -152,7 +147,6 @@ export class DeviceEntity {
     type: 'varchar',
     length: 255,
     nullable: true,
-    select: false,
   })
   installId?: string
   @Column({
@@ -160,17 +154,15 @@ export class DeviceEntity {
     type: 'varchar',
     length: 255,
     nullable: true,
-    select: false,
   })
   pushInstallId?: string
-  @Column({ name: 'pull_info', type: 'json', nullable: true, select: false })
+  @Column({ name: 'pull_info', type: 'json', nullable: true })
   pullInfo?: Record<string, unknown>
   @Column({
     name: 'last_claim_at',
     type: 'datetime',
     precision: 3,
     nullable: true,
-    select: false,
   })
   lastClaimAt?: Date
   @Column({

@@ -1,14 +1,11 @@
-import mongoose, { Types } from 'mongoose'
-import { SMSBatchSchema } from './schemas/sms-batch.schema'
+import { createDatabaseId } from '../database/id'
 import { presentSmsBatch } from './sms-batch-response'
 
-const Batch = mongoose.model('SmsBatchResponseSpec', SMSBatchSchema.clone())
-
-// Every stored field the API defines, as real documents hold them
+// Every stored field the API defines, as a database row holds them
 const stored = {
-  _id: new Types.ObjectId(),
-  user: new Types.ObjectId(),
-  device: new Types.ObjectId(),
+  _id: createDatabaseId(),
+  user: createDatabaseId(),
+  device: createDatabaseId(),
   message: 'Your code is 1234',
   encrypted: false,
   encryptedMessage: 'abc',
@@ -32,53 +29,55 @@ const stored = {
 }
 
 describe('presentSmsBatch', () => {
-  it('leaves the JSON of a document with only defined fields byte-identical', () => {
-    const doc = Batch.hydrate({ ...stored })
-    expect(JSON.stringify(presentSmsBatch(doc))).toBe(JSON.stringify(doc))
+  it('leaves the JSON of a row with only defined fields byte-identical', () => {
+    expect(JSON.stringify(presentSmsBatch({ ...stored }))).toBe(
+      JSON.stringify(stored),
+    )
   })
 
-  it('keeps every field the schema defines', () => {
-    const output = presentSmsBatch(Batch.hydrate({ ...stored }))
+  it('keeps every stored field', () => {
+    const output = presentSmsBatch({ ...stored })
     for (const key of Object.keys(stored)) {
       expect(output).toHaveProperty(key)
     }
   })
 
-  it('keeps schema defaults on a sparse legacy document', () => {
-    const sparse = { _id: stored._id, device: stored.device }
-    const doc = Batch.hydrate(sparse)
-    expect(JSON.stringify(presentSmsBatch(doc))).toBe(JSON.stringify(doc))
-  })
-
   it('drops the request details even when a read loads them', () => {
-    const doc = Batch.hydrate({
+    const output = presentSmsBatch({
       ...stored,
       source: 'sdk-js',
       client: 'textbee-js',
       clientVersion: '0.6.1',
-      apiKey: new Types.ObjectId(),
+      apiKey: createDatabaseId(),
     })
-    const output = presentSmsBatch(doc)
     for (const key of ['source', 'client', 'clientVersion', 'apiKey']) {
       expect(output).not.toHaveProperty(key)
     }
     expect(output.message).toBe(stored.message)
   })
 
-  it('drops a stored field the schema does not define', () => {
-    const doc = Batch.hydrate({ ...stored, internalNote: { value: 1 } })
-    // the document itself would serialize it
-    expect(JSON.parse(JSON.stringify(doc))).toHaveProperty('internalNote')
-
-    const output = JSON.parse(JSON.stringify(presentSmsBatch(doc)))
+  it('drops a stored field the API does not define', () => {
+    const output = JSON.parse(
+      JSON.stringify(presentSmsBatch({ ...stored, internalNote: { value: 1 } })),
+    )
     expect(output).not.toHaveProperty('internalNote')
     expect(output.message).toBe(stored.message)
   })
 
   it('accepts a plain object', () => {
-    expect(presentSmsBatch({ _id: 'a', status: 'sent', internalNote: 1 })).toEqual({
+    expect(
+      presentSmsBatch({ _id: 'a', status: 'sent', internalNote: 1 }),
+    ).toEqual({
       _id: 'a',
       status: 'sent',
     })
+  })
+
+  it('accepts a document with toJSON', () => {
+    expect(
+      presentSmsBatch({
+        toJSON: () => ({ _id: 'a', status: 'sent', source: 'api' }),
+      } as any),
+    ).toEqual({ _id: 'a', status: 'sent' })
   })
 })

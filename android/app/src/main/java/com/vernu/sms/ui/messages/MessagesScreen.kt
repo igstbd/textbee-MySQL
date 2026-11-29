@@ -35,6 +35,7 @@ import com.vernu.sms.helpers.DeviceLog
 import com.vernu.sms.helpers.LogEntry
 import com.vernu.sms.helpers.SharedPreferenceHelper
 import com.vernu.sms.ui.theme.StatusColors
+import com.vernu.sms.ui.theme.Teal500
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -269,7 +270,7 @@ private suspend fun shareDiagnostics(context: android.content.Context) {
     val deviceId = SharedPreferenceHelper.getSharedPreferenceString(
         context, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, ""
     ) ?: ""
-    val header = "textbee ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
+    val header = "ecoTEXT ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
         "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
         "device $deviceId\n" +
         "exported ${eventTimeFormat.format(java.util.Date())}"
@@ -287,7 +288,7 @@ private suspend fun shareDiagnostics(context: android.content.Context) {
         Intent.createChooser(
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "textbee diagnostics")
+                putExtra(Intent.EXTRA_SUBJECT, "ecoTEXT diagnostics")
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             },
@@ -298,7 +299,7 @@ private suspend fun shareDiagnostics(context: android.content.Context) {
 
 @Composable
 private fun MessageItem(message: SmsMessage, onClick: () -> Unit) {
-    val accentColor = if (message.isReceived) Color(0xFF4CAF50)
+    val accentColor = if (message.isReceived) Teal500
                       else MaterialTheme.colorScheme.primary
 
     Card(
@@ -394,7 +395,7 @@ private fun StatusBadge(status: String) {
 @Composable
 private fun MessageDetailDialog(message: SmsMessage, events: List<LogEntry>, onDismiss: () -> Unit) {
     val steps = remember(message, events) { ActivityTimeline.build(message, events) }
-    val accentColor = if (message.isReceived) Color(0xFF4CAF50)
+    val accentColor = if (message.isReceived) Teal500
                       else MaterialTheme.colorScheme.primary
 
     AlertDialog(

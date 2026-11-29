@@ -83,13 +83,13 @@ fun CredentialsScreen(
                     text = if (adding)
                         "Create a new API key in the dashboard, then scan it or paste it here. This phone keeps its device ID and settings."
                     else
-                        "Enter your API key from your textbee.dev dashboard",
+                        "Enter your API key from your ecotext.dev dashboard",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (!adding) TextButton(
                     onClick = {
-                        Links.open(context, "https://app.textbee.dev/register")
+                        Links.open(context, "https://app.ecotext.dev/register")
                     },
                     contentPadding = PaddingValues(0.dp)
                 ) {
@@ -187,14 +187,14 @@ private fun QrTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "1. Go to your textbee.dev dashboard",
+                    text = "1. Go to your ecotext.dev dashboard",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
                     onClick = {
-                        Links.open(context, "https://app.textbee.dev/dashboard")
+                        Links.open(context, "https://app.ecotext.dev/dashboard")
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                 ) {
@@ -308,12 +308,12 @@ private fun ManualTab(
     )
     TextButton(
         onClick = {
-            Links.open(context, "https://app.textbee.dev/dashboard")
+            Links.open(context, "https://app.ecotext.dev/dashboard")
         },
         contentPadding = PaddingValues(0.dp)
     ) {
         Text(
-            text = "Get your API key at app.textbee.dev/dashboard",
+            text = "Get your API key at app.ecotext.dev/dashboard",
             style = MaterialTheme.typography.bodySmall
         )
     }

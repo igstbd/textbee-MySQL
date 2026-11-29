@@ -277,11 +277,11 @@ fun SetupCompleteScreen(
 
         // Wraps on narrow screens and large font sizes
         FlowRow(horizontalArrangement = Arrangement.Center) {
-            FooterLink("Web dashboard", "https://app.textbee.dev/dashboard")
+            FooterLink("Web dashboard", "https://app.ecotext.dev/dashboard")
             FooterDot()
-            FooterLink("Docs", "https://textbee.dev/docs")
+            FooterLink("Docs", "https://ecotext.dev/docs")
             FooterDot()
-            FooterLink("Star on GitHub", "https://github.com/textbee/textbee?ref=android-star")
+            FooterLink("Star on GitHub", "https://github.com/ecotext/ecotext?ref=android-star")
         }
     }
     }

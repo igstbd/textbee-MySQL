@@ -1,4 +1,3 @@
-import { Types } from 'mongoose'
 import {
   APP_SETTINGS,
   AppNotice,
@@ -36,7 +35,7 @@ function phone(
   configOverrides?: Record<string, unknown>,
 ) {
   return {
-    _id: new Types.ObjectId(id),
+    _id: id,
     appVersionInfo:
       versionCode === undefined ? undefined : { versionCode, versionName },
     configOverrides,
@@ -326,7 +325,7 @@ describe('device config', () => {
       process.env.LATEST_APP_VERSION_CODE = '23'
       process.env.LATEST_APP_VERSION_NAME = '2.11.0'
       const registeredNewer = {
-        _id: new Types.ObjectId(BUCKET_50),
+        _id: BUCKET_50,
         appVersionCode: 22,
         appVersionName: '2.10.0',
         appVersionInfo: { versionCode: 21, versionName: '2.9.0' },
@@ -442,7 +441,7 @@ describe('device config', () => {
 
     it('reads the build the heartbeat stored before the one from registration', () => {
       const device = {
-        _id: new Types.ObjectId(BUCKET_50),
+        _id: BUCKET_50,
         appVersionCode: 18,
         appVersionName: '2.8.0',
         appVersionInfo: { versionCode: 21, versionName: '2.9.0' },

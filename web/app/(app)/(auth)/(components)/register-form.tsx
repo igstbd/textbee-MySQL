@@ -41,9 +41,7 @@ const registerSchema = z.object({
     .min(8, { message: 'Password must be at least 8 characters long' }),
   phone: z.string().optional(),
   marketingOptIn: z.boolean().optional().default(true),
-  turnstileToken: z
-    .string()
-    .min(1, { message: 'Please complete the bot verification' }),
+  turnstileToken: z.string().optional(),
 })
 
 // marketingOptIn is `.optional().default(true)`, so zod's input and output
@@ -56,6 +54,7 @@ type RegisterFormValues = z.output<typeof registerSchema>
 
 export default function RegisterForm() {
   const router = useRouter()
+  const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY
   const [emailSuggestion, setEmailSuggestion] = useState<string | null>(null)
 
   const form = useForm<RegisterFormInput, unknown, RegisterFormValues>({
@@ -75,7 +74,7 @@ export default function RegisterForm() {
     token: turnstileToken,
     error: turnstileError,
   } = useTurnstile({
-    siteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+    siteKey: turnstileSiteKey,
     onToken: (token) =>
       form.setValue('turnstileToken', token, { shouldValidate: true }),
     onError: (message) =>
@@ -99,7 +98,7 @@ export default function RegisterForm() {
   const onSubmit = async (data: RegisterFormValues) => {
     form.clearErrors()
 
-    if (!data.turnstileToken) {
+    if (turnstileSiteKey && !data.turnstileToken) {
       form.setError('turnstileToken', {
         type: 'manual',
         message: 'Please complete the bot verification',
@@ -121,7 +120,7 @@ export default function RegisterForm() {
         phone: data.phone,
         marketingOptIn: data.marketingOptIn,
         ...(attribution && { attribution: JSON.stringify(attribution) }),
-        turnstileToken: data.turnstileToken,
+        turnstileToken: data.turnstileToken ?? '',
       })
 
       if (result?.error) {
@@ -276,21 +275,23 @@ export default function RegisterForm() {
             </FormItem>
           )}
         />
-        <FormField
-          control={form.control}
-          name='turnstileToken'
-          render={() => (
-            <FormItem>
-              <FormControl>
-                <div
-                  ref={turnstileRef}
-                  className='min-h-[65px] w-full flex justify-center'
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+        {turnstileSiteKey && (
+          <FormField
+            control={form.control}
+            name='turnstileToken'
+            render={() => (
+              <FormItem>
+                <FormControl>
+                  <div
+                    ref={turnstileRef}
+                    className='min-h-[65px] w-full flex justify-center'
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        )}
         {form.formState.errors.root && (
           <p className='text-sm font-medium text-destructive'>
             {form.formState.errors.root.message}

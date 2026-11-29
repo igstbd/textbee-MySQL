@@ -101,9 +101,12 @@ export const useTurnstile = ({
   }, [onToken, onError, onExpire])
 
   useEffect(() => {
+    // No site key configured means bot verification is turned off. The forms
+    // hide the widget and skip the token check in that case.
     if (!siteKey) {
-      setError('Turnstile site key is not configured')
-      onErrorRef.current?.('Turnstile site key is not configured')
+      setToken('')
+      setError(null)
+      setIsReady(false)
       return
     }
 

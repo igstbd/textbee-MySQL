@@ -15,7 +15,9 @@ export class CanModifyApiKey implements CanActivate {
     const request = context.switchToHttp().getRequest()
 
     const apiKeyId = request.params.id
-    const userId = request.user?.id
+    // Users are stored with a Mongo-style `_id` property; `id` is only kept as
+    // a fallback in case the user object is ever shaped differently.
+    const userId = request.user?._id ?? request.user?.id
 
     const isValidId =
       typeof apiKeyId === 'string' && /^[a-f\d]{24}$/i.test(apiKeyId)

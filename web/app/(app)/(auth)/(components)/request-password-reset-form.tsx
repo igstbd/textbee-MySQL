@@ -33,14 +33,13 @@ import { useTurnstile } from '@/lib/turnstile'
 
 const requestPasswordResetSchema = z.object({
   email: z.string().email({ message: 'Invalid email address' }),
-  turnstileToken: z
-    .string()
-    .min(1, { message: 'Please complete the bot verification' }),
+  turnstileToken: z.string().optional(),
 })
 
 type RequestPasswordResetFormValues = z.infer<typeof requestPasswordResetSchema>
 
 export default function RequestPasswordResetForm() {
+  const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY
   const form = useForm<RequestPasswordResetFormValues>({
     resolver: zodResolver(requestPasswordResetSchema),
     defaultValues: {
@@ -54,7 +53,7 @@ export default function RequestPasswordResetForm() {
     token: turnstileToken,
     error: turnstileError,
   } = useTurnstile({
-    siteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+    siteKey: turnstileSiteKey,
     onToken: (token) =>
       form.setValue('turnstileToken', token, { shouldValidate: true }),
     onError: (message) =>
@@ -80,7 +79,7 @@ export default function RequestPasswordResetForm() {
   ) => {
     form.clearErrors()
 
-    if (!data.turnstileToken) {
+    if (turnstileSiteKey && !data.turnstileToken) {
       form.setError('turnstileToken', {
         type: 'manual',
         message: 'Please complete the bot verification',
@@ -89,10 +88,10 @@ export default function RequestPasswordResetForm() {
     }
 
     try {
-      await httpBrowserClient.post(
-        ApiEndpoints.auth.requestPasswordReset(),
-        data
-      )
+      await httpBrowserClient.post(ApiEndpoints.auth.requestPasswordReset(), {
+        ...data,
+        turnstileToken: data.turnstileToken ?? '',
+      })
     } catch (error) {
       form.setError('email', { message: 'Invalid email address' })
     }
@@ -130,21 +129,23 @@ export default function RequestPasswordResetForm() {
                     </FormItem>
                   )}
                 />
-                <FormField
-                  control={form.control}
-                  name='turnstileToken'
-                  render={() => (
-                    <FormItem>
-                      <FormControl>
-                        <div
-                          ref={turnstileRef}
-                          className='min-h-[65px] w-full flex justify-center'
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
+                {turnstileSiteKey && (
+                  <FormField
+                    control={form.control}
+                    name='turnstileToken'
+                    render={() => (
+                      <FormItem>
+                        <FormControl>
+                          <div
+                            ref={turnstileRef}
+                            className='min-h-[65px] w-full flex justify-center'
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
                 <Button
                   className='w-full'
                   type='submit'

@@ -64,7 +64,7 @@ reviews:
 
     - path: 'api/src/**/*.ts'
       instructions: |
-        NestJS and Mongoose service. Focus on authentication, authorization,
+        NestJS and MySQL service. Focus on authentication, authorization,
         tenant scoping, and input validation. Flag any query that can read or
         write another user's data without an owner or user filter. Flag secrets,
         API keys, or tokens that get logged or returned in responses.

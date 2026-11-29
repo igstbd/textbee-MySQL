@@ -74,13 +74,13 @@ object DeviceHealthRows {
         rows += when (i.ignoringBatteryOptimizations) {
             true -> HealthRow("battery", "Battery usage", "Unrestricted", HealthStatus.GREEN)
             false -> HealthRow("battery", "Battery usage",
-                "Android may pause textbee in the background and hold messages for minutes or hours. Set battery usage to Unrestricted.",
+                "Android may pause ecoTEXT in the background and hold messages for minutes or hours. Set battery usage to Unrestricted.",
                 HealthStatus.AMBER, HealthAction.OPEN_BATTERY_SETTINGS, "Open settings")
             null -> HealthRow("battery", "Battery usage", "Could not read", HealthStatus.AMBER, countsAsIssue = false)
         }
 
         rows += if (s.stickyNotificationEnabled) {
-            HealthRow("sticky", "Sticky notification", "On. A permanent notification tells Android to keep textbee running.", HealthStatus.GREEN)
+            HealthRow("sticky", "Sticky notification", "On. A permanent notification tells Android to keep ecoTEXT running.", HealthStatus.GREEN)
         } else {
             HealthRow("sticky", "Sticky notification",
                 "Off. Turning it on keeps a permanent notification, which is what tells Android not to shut the app down.",
@@ -116,10 +116,10 @@ object DeviceHealthRows {
             else PermissionItem(permission, title, false, status, detail, homeCard)
         return listOf(
             item(AppPermission.SEND_SMS, "Send SMS", s.hasSendSmsPermission, HealthStatus.RED,
-                "Not allowed. textbee cannot send SMS.", HomeCard.RED),
+                "Not allowed. ecoTEXT cannot send SMS.", HomeCard.RED),
             if (receiveSmsEnabled) {
                 item(AppPermission.RECEIVE_SMS, "Receive SMS", s.hasReceiveSmsPermission, HealthStatus.RED,
-                    "Not allowed. textbee cannot receive SMS.", HomeCard.RED)
+                    "Not allowed. ecoTEXT cannot receive SMS.", HomeCard.RED)
             } else {
                 item(AppPermission.RECEIVE_SMS, "Receive SMS", s.hasReceiveSmsPermission, HealthStatus.AMBER,
                     "Not allowed. Needed only when receive SMS is on.", HomeCard.NONE)
@@ -127,7 +127,7 @@ object DeviceHealthRows {
             item(AppPermission.PHONE_STATE, "Phone state", s.hasReadPhoneStatePermission, HealthStatus.AMBER,
                 "Not allowed. Needed to choose a SIM and to report which SIM was used.", HomeCard.AMBER),
             item(AppPermission.NOTIFICATIONS, "Notifications", s.hasPostNotificationsPermission, HealthStatus.AMBER,
-                "Not allowed. textbee cannot show that it is running, and Android stops it sooner in the background.", HomeCard.NONE),
+                "Not allowed. ecoTEXT cannot show that it is running, and Android stops it sooner in the background.", HomeCard.NONE),
         )
     }
 
@@ -253,19 +253,19 @@ object DeviceHealthRows {
         val m = manufacturer.lowercase()
         return when {
             "xiaomi" in m || "redmi" in m || "poco" in m -> "Xiaomi" to
-                "Settings > Apps > Manage apps > textbee: turn on Autostart, and under Battery saver choose No restrictions. Then in Security > Boost speed > Lock apps, lock textbee."
+                "Settings > Apps > Manage apps > ecoTEXT: turn on Autostart, and under Battery saver choose No restrictions. Then in Security > Boost speed > Lock apps, lock ecoTEXT."
             "huawei" in m || "honor" in m -> "Huawei" to
-                "Settings > Battery > App launch > textbee: turn off automatic management and allow Auto-launch, Secondary launch and Run in background."
+                "Settings > Battery > App launch > ecoTEXT: turn off automatic management and allow Auto-launch, Secondary launch and Run in background."
             "samsung" in m -> "Samsung" to
-                "Settings > Battery and device care > Battery > Background usage limits: add textbee to Never sleeping apps, and make sure Put unused apps to sleep does not include it."
+                "Settings > Battery and device care > Battery > Background usage limits: add ecoTEXT to Never sleeping apps, and make sure Put unused apps to sleep does not include it."
             "oppo" in m || "realme" in m -> "OPPO" to
-                "Settings > Battery > App battery management > textbee: allow background activity. Also enable Auto-launch under App management."
+                "Settings > Battery > App battery management > ecoTEXT: allow background activity. Also enable Auto-launch under App management."
             "vivo" in m || "iqoo" in m -> "vivo" to
-                "Settings > Battery > Background power consumption management: allow textbee. Then in iManager > App manager > Autostart, enable textbee."
+                "Settings > Battery > Background power consumption management: allow ecoTEXT. Then in iManager > App manager > Autostart, enable ecoTEXT."
             "oneplus" in m -> "OnePlus" to
-                "Settings > Battery > Battery optimization > textbee: Don't optimize. Also turn off Advanced optimization and Sleep standby optimization."
+                "Settings > Battery > Battery optimization > ecoTEXT: Don't optimize. Also turn off Advanced optimization and Sleep standby optimization."
             "tecno" in m || "infinix" in m || "itel" in m -> "Tecno and Infinix" to
-                "Settings > Battery > App power management: allow textbee. In Phone Master > Auto-start management, enable textbee."
+                "Settings > Battery > App power management: allow ecoTEXT. In Phone Master > Auto-start management, enable ecoTEXT."
             else -> null
         }
     }

@@ -5,7 +5,7 @@
 export function formatLimit(value: number | null | undefined): string {
   if (value === -1) return 'Unlimited'
   if (value == null) return '0'
-  return value.toLocaleString()
+  return value.toLocaleString('en-US')
 }
 
 // Amounts come from the backend in minor units (cents). Null amount = Free.

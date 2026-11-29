@@ -17,14 +17,18 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
 private val LightColorScheme = lightColorScheme(
-    primary = Orange700,
+    primary = Emerald500,
     onPrimary = Color.White,
-    primaryContainer = OrangeLight,
-    onPrimaryContainer = Orange900,
-    secondary = Orange600,
+    primaryContainer = EmeraldLight,
+    onPrimaryContainer = Emerald900,
+    secondary = Teal700,
     onSecondary = Color.White,
-    secondaryContainer = OrangeLight,
-    onSecondaryContainer = Orange900,
+    secondaryContainer = Teal100,
+    onSecondaryContainer = Teal700,
+    tertiary = Lime500,
+    onTertiary = Color(0xFF1A2E05),
+    tertiaryContainer = Lime100,
+    onTertiaryContainer = Color(0xFF365314),
     background = Gray50,
     onBackground = Gray900,
     surface = Color.White,
@@ -36,24 +40,30 @@ private val LightColorScheme = lightColorScheme(
 )
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Orange600,
-    onPrimary = Color.White,
-    primaryContainer = Orange900,
-    onPrimaryContainer = OrangeLight,
-    secondary = Orange700,
-    onSecondary = Color.White,
+    primary = Emerald400,
+    onPrimary = Color(0xFF00382A),
+    primaryContainer = Emerald900,
+    onPrimaryContainer = Emerald100,
+    secondary = Teal500,
+    onSecondary = Color(0xFF00201C),
+    secondaryContainer = Teal700,
+    onSecondaryContainer = Teal100,
+    tertiary = Lime500,
+    onTertiary = Color(0xFF1A2E05),
+    tertiaryContainer = Color(0xFF365314),
+    onTertiaryContainer = Lime100,
     background = Gray900,
     onBackground = Gray100,
-    surface = Color(0xFF1F2937),
+    surface = Color(0xFF10231C),
     onSurface = Gray100,
-    surfaceVariant = Color(0xFF374151),
+    surfaceVariant = Color(0xFF1B3730),
     onSurfaceVariant = Gray400,
-    outline = Color(0xFF4B5563),
+    outline = Color(0xFF2F4A43),
     error = Red500,
 )
 
 @Composable
-fun TextbeeTheme(
+fun EcoTextTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit

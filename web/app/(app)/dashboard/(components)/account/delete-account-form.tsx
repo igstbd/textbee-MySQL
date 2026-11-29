@@ -22,6 +22,7 @@ import { useTurnstile } from '@/lib/turnstile'
 import { useCurrentUser } from '@/lib/api'
 
 export default function DeleteAccountForm() {
+  const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false)
   const [deleteConfirmEmail, setDeleteConfirmEmail] = useState('')
   const [deleteReason, setDeleteReason] = useState('')
@@ -35,7 +36,7 @@ export default function DeleteAccountForm() {
     token: turnstileToken,
     error: turnstileHookError,
   } = useTurnstile({
-    siteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+    siteKey: turnstileSiteKey,
   })
 
   useEffect(() => {
@@ -61,7 +62,7 @@ export default function DeleteAccountForm() {
         title: 'Please enter a reason for deletion',
       })
       return
-    } else if (!turnstileToken) {
+    } else if (turnstileSiteKey && !turnstileToken) {
       setTurnstileError('Please complete the bot verification')
       return
     }
@@ -77,7 +78,7 @@ export default function DeleteAccountForm() {
     mutationFn: () =>
       httpBrowserClient.post(ApiEndpoints.support.requestAccountDeletion(), {
         message: deleteReason,
-        turnstileToken,
+        turnstileToken: turnstileToken ?? '',
       }),
     onSuccess: () => {
       toast({
@@ -159,17 +160,19 @@ export default function DeleteAccountForm() {
               />
             </div>
 
-            <div className='space-y-2'>
-              <div
-                ref={turnstileRef}
-                className='min-h-[65px] w-full flex justify-center'
-              />
-              {turnstileError && (
-                <p role='alert' className='text-sm text-destructive'>
-                  {turnstileError}
-                </p>
-              )}
-            </div>
+            {turnstileSiteKey && (
+              <div className='space-y-2'>
+                <div
+                  ref={turnstileRef}
+                  className='min-h-[65px] w-full flex justify-center'
+                />
+                {turnstileError && (
+                  <p role='alert' className='text-sm text-destructive'>
+                    {turnstileError}
+                  </p>
+                )}
+              </div>
+            )}
 
             {requestAccountDeletionError && (
               <p role='alert' className='text-sm text-destructive'>

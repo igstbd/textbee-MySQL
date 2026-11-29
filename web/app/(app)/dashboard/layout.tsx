@@ -8,6 +8,8 @@ import { NotificationTileStack } from '@/components/notifications/notification-t
 import { NotificationModalHost } from '@/components/notifications/notification-modal-host'
 import Footer from '@/components/shared/footer'
 import ThemeToggle from '@/components/shared/theme-toggle'
+import { Shield } from 'lucide-react'
+import { useCurrentUser } from '@/lib/api'
 import BreadcrumbNav from './(components)/breadcrumb-nav'
 import CommandMenu from './(components)/search/command-menu'
 import SearchTrigger from './(components)/search/search-trigger'
@@ -26,6 +28,19 @@ export default function DashboardLayout({
   children: React.ReactNode
 }) {
   const pathname = usePathname()
+  const { data: currentUser } = useCurrentUser()
+  const sidebarItems =
+    currentUser?.role === 'ADMIN'
+      ? [
+          ...navItems,
+          {
+            href: '/dashboard/admin',
+            label: 'Admin',
+            icon: Shield,
+            mobileHidden: true,
+          },
+        ]
+      : navItems
   // Owned here, not inside the palette, so both the sidebar trigger (desktop)
   // and the app header search button (mobile) open the same dialog.
   const [searchOpen, setSearchOpen] = useState(false)
@@ -58,7 +73,7 @@ export default function DashboardLayout({
           {/* Distinct labels: several nav landmarks on one page are otherwise
               indistinguishable in a screen reader's landmark list. */}
           <nav className='flex flex-col gap-1' aria-label='Main'>
-            {navItems.map((item) => (
+            {sidebarItems.map((item) => (
               <SidebarLink
                 key={item.href}
                 item={item}
@@ -71,7 +86,7 @@ export default function DashboardLayout({
           <p className='text-xs text-muted-foreground'>
             Need help?{' '}
             <a
-              href='https://textbee.dev/quickstart'
+              href='https://ecotext.dev/quickstart'
               target='_blank'
               rel='noreferrer'
               className='font-medium text-primary hover:underline'

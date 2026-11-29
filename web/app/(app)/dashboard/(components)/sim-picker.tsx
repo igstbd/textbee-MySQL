@@ -221,13 +221,13 @@ export const SimPicker = forwardRef<HTMLInputElement, SimPickerProps>(
         <div id={`${id}-help`} className='text-xs'>
           {mode === 'default' && (
             <p className='text-muted-foreground'>
-              Uses the SIM set as default in the textbee app or on the phone.
+              Uses the SIM set as default in the ecoTEXT app or on the phone.
             </p>
           )}
           {typeof mode === 'number' &&
             (!reported ? (
               <p className='text-muted-foreground'>
-                This phone has not reported its SIMs. Update the textbee app on the
+                This phone has not reported its SIMs. Update the ecoTEXT app on the
                 phone to choose a SIM.
               </p>
             ) : chosen?.present ? (
@@ -296,7 +296,7 @@ export const SimPicker = forwardRef<HTMLInputElement, SimPickerProps>(
               <p className='text-xs text-warning'>
                 No SIM with subscription ID {subscriptionId} in the phone&apos;s last
                 report. If the phone has no SIM with this ID, it sends from the SIM
-                set as default in the textbee app, or the phone&apos;s default SIM.
+                set as default in the ecoTEXT app, or the phone&apos;s default SIM.
               </p>
             )}
           </div>

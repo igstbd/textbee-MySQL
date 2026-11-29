@@ -2,6 +2,10 @@
 const nextConfig = {
   reactStrictMode: true,
   output: 'standalone',
+  // Shared hosting runs the standalone build produced on the developer's
+  // machine, so keep image handling in Node/JS instead of loading a
+  // platform-specific native sharp binary.
+  images: { unoptimized: true },
 
   async redirects() {
     return [
@@ -12,14 +16,14 @@ const nextConfig = {
       },
       {
         source: '/android',
-        destination: 'https://textbee.dev/download',
+        destination: 'https://ecotext.dev/download',
         permanent: false,
       },
-      // The invite itself lives behind textbee.dev/discord, so it can rotate
+      // The invite itself lives behind ecotext.dev/discord, so it can rotate
       // in one place.
       {
         source: '/discord',
-        destination: 'https://textbee.dev/discord',
+        destination: 'https://ecotext.dev/discord',
         permanent: false,
       },
     ]

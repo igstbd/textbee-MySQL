@@ -1,5 +1,3 @@
-import * as mongoose from 'mongoose'
-import { DeviceSchema } from './schemas/device.schema'
 import { mergeSimNumbers } from './sim-numbers'
 
 const SLOT_ERROR =
@@ -144,19 +142,4 @@ describe('mergeSimNumbers values', () => {
   })
 })
 
-describe('DeviceSchema simNumbers', () => {
-  const DeviceModel = mongoose.model('DeviceSchemaSimNumbersSpec', DeviceSchema)
 
-  it('is absent until set', () => {
-    expect(new DeviceModel({}).toObject().simNumbers).toBeUndefined()
-  })
-
-  it('stores entries without an id of their own', () => {
-    const device = new DeviceModel({
-      simNumbers: [{ slotIndex: 1, phoneNumber: '+15555550177' }],
-    })
-    expect(device.toObject().simNumbers).toEqual([
-      { slotIndex: 1, phoneNumber: '+15555550177' },
-    ])
-  })
-})

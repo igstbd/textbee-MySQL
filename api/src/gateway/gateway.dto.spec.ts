@@ -47,7 +47,7 @@ describe('pickDeviceWritableFields', () => {
   })
 
   it('omits absent fields rather than setting them undefined', () => {
-    // An explicit undefined would still be a key, and Mongoose only drops
+    // An explicit undefined would still be a key, and the writer only drops
     // undefined from $set by convention, so keep the object minimal.
     expect(pickDeviceWritableFields({ model: 'Pixel 6' } as any)).toEqual({
       model: 'Pixel 6',

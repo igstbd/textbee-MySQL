@@ -2,7 +2,6 @@
 
 import { useMemo } from 'react'
 import Link from 'next/link'
-import Image from 'next/image'
 import { usePathname, useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -21,6 +20,7 @@ import { Session } from 'next-auth'
 import SearchTrigger from '@/app/(app)/dashboard/(components)/search/search-trigger'
 import { OPEN_SEARCH_EVENT } from '@/lib/constants'
 import { isSupportChatEnabled, openSupportChat } from './support-hq-widget'
+import BrandMark from './brand-mark'
 import { useCurrentUser } from '@/lib/api'
 
 // Deliberately minimal: identity and brand only. Navigation lives in the
@@ -132,18 +132,9 @@ export default function AppHeader({
     <header className='sticky top-0 z-50 w-full border-b bg-background/90 backdrop-blur-md supports-[backdrop-filter]:bg-background/80'>
       <div className='flex h-14 items-center gap-2 px-4'>
         <Link className='flex items-center space-x-2' href={Routes.landingPage}>
-          <Image
-            src='/images/logo.png'
-            alt='textbee Logo'
-            width={24}
-            height={24}
-            className='h-6 w-6 rounded-full bg-white'
-          />
+          <BrandMark className='h-6 w-6' />
           <span className='font-semibold tracking-tight'>
-            text<span className='text-primary'>bee</span>
-            <span className='align-center text-xs text-muted-foreground'>
-              .dev
-            </span>
+            eco<span className='text-primary'>TEXT</span>
           </span>
         </Link>
 

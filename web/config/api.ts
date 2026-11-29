@@ -61,4 +61,12 @@ export const ApiEndpoints = {
     events: () => '/notifications/events',
     dismiss: (id: string) => `/notifications/${id}/dismiss`,
   },
+  admin: {
+    plans: () => '/admin/plans',
+    plan: (id: string) => `/admin/plans/${id}`,
+    users: (search?: string) =>
+      search ? `/admin/users?search=${encodeURIComponent(search)}` : '/admin/users',
+    createUser: () => '/admin/users',
+    userPlan: (id: string) => `/admin/users/${id}/plan`,
+  },
 }

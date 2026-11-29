@@ -25,7 +25,7 @@ import com.vernu.sms.helpers.Diagnostics
 import com.vernu.sms.helpers.SharedPreferenceHelper
 import com.vernu.sms.ui.main.NewMainActivity
 import com.vernu.sms.ui.onboarding.screens.*
-import com.vernu.sms.ui.theme.TextbeeTheme
+import com.vernu.sms.ui.theme.EcoTextTheme
 
 class OnboardingActivity : ComponentActivity() {
 
@@ -55,7 +55,7 @@ class OnboardingActivity : ComponentActivity() {
         }
 
         setContent {
-            TextbeeTheme {
+            EcoTextTheme {
                 val navController = rememberNavController()
                 OnboardingNavGraph(
                     navController = navController,
@@ -64,7 +64,7 @@ class OnboardingActivity : ComponentActivity() {
                     onExit = { finish() },
                     onScanQr = {
                         qrLauncher.launch(ScanOptions().apply {
-                            setPrompt("Scan the QR code from textbee.dev/dashboard")
+                            setPrompt("Scan the QR code from ecotext.dev/dashboard")
                             setBeepEnabled(true)
                             setOrientationLocked(false)
                         })

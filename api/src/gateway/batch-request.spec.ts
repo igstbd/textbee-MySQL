@@ -1,5 +1,6 @@
+import { getMetadataArgsStorage } from 'typeorm'
+import { SmsBatchEntity } from '../database/entities/gateway.entity'
 import { batchRequestDetails } from './batch-request'
-import { SMSBatchSchema } from './schemas/sms-batch.schema'
 
 const keyId = '000000000000000000000001'
 const withKey = (headers: Record<string, unknown>) => ({
@@ -119,8 +120,13 @@ describe('batchRequestDetails', () => {
   })
 
   it('keeps the new batch fields out of default reads', () => {
+    const columns = getMetadataArgsStorage().columns
     for (const path of ['source', 'client', 'clientVersion', 'apiKey']) {
-      expect(SMSBatchSchema.path(path).options.select).toBe(false)
+      const column = columns.find(
+        (entry) =>
+          entry.target === SmsBatchEntity && entry.propertyName === path,
+      )
+      expect(column?.options.select).toBe(false)
     }
   })
 })

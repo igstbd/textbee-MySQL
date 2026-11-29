@@ -2,27 +2,38 @@ package com.vernu.sms.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val Orange700 = Color(0xFFC4620A)
-val Orange800 = Color(0xFFA04405)
-val Orange600 = Color(0xFFB45309)
-val Orange900 = Color(0xFF92400E)
-val OrangeLight = Color(0xFFFFF7ED)
+// ecoTEXT palette: emerald primary, teal support, lime highlight.
+val Emerald900 = Color(0xFF064E3B)
+val Emerald800 = Color(0xFF065F46)
+val Emerald700 = Color(0xFF047857)
+val Emerald600 = Color(0xFF059669)
+val Emerald500 = Color(0xFF10B981)
+val Emerald400 = Color(0xFF34D399)
+val Emerald100 = Color(0xFFD1FAE5)
+val EmeraldLight = Color(0xFFECFDF5)
 
-val Gray50  = Color(0xFFF9FAFB)
-val Gray100 = Color(0xFFF3F4F6)
-val Gray200 = Color(0xFFE5E7EB)
-val Gray400 = Color(0xFF9CA3AF)
-val Gray600 = Color(0xFF4B5563)
-val Gray900 = Color(0xFF111827)
+val Teal700 = Color(0xFF0F766E)
+val Teal500 = Color(0xFF14B8A6)
+val Teal100 = Color(0xFFCCFBF1)
+
+val Lime500 = Color(0xFF84CC16)
+val Lime100 = Color(0xFFECFCCB)
+
+val Gray50  = Color(0xFFF7FBF9)
+val Gray100 = Color(0xFFEAF3EF)
+val Gray200 = Color(0xFFD5E5DE)
+val Gray400 = Color(0xFF8FA8A0)
+val Gray600 = Color(0xFF4F6660)
+val Gray900 = Color(0xFF0B1512)
 
 val Green500 = Color(0xFF22C55E)
 val Red500   = Color(0xFFEF4444)
 val Blue500  = Color(0xFF3B82F6)
 val Amber500 = Color(0xFFF59E0B)
 
-// State colors. Orange stays the brand accent and never means "ok".
+// State colors. Emerald is the brand, teal marks "ok", lime is a highlight.
 object StatusColors {
-    val success = Green500
+    val success = Teal500
     val warning = Amber500
     val error = Red500
     val info = Blue500

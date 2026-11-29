@@ -39,12 +39,11 @@ const SupportFormSchema = z.object({
     message: 'Support category is required',
   }),
   message: z.string().min(1, { message: 'Message is required' }),
-  turnstileToken: z
-    .string()
-    .min(1, { message: 'Please complete the bot verification' }),
+  turnstileToken: z.string().optional(),
 })
 
 export default function SupportForm() {
+  const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isSubmitSuccessful, setIsSubmitSuccessful] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -74,7 +73,7 @@ export default function SupportForm() {
     token: turnstileToken,
     error: turnstileError,
   } = useTurnstile({
-    siteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+    siteKey: turnstileSiteKey,
     onToken: (token) =>
       form.setValue('turnstileToken', token, { shouldValidate: true }),
     onError: (message) =>
@@ -106,7 +105,7 @@ export default function SupportForm() {
     setIsSubmitting(true)
     setErrorMessage(null)
 
-    if (!data.turnstileToken) {
+    if (turnstileSiteKey && !data.turnstileToken) {
       form.setError('turnstileToken', {
         type: 'manual',
         message: 'Please complete the bot verification',
@@ -119,7 +118,7 @@ export default function SupportForm() {
       // Use the existing httpBrowserClient to call the NestJS endpoint
       const response = await httpBrowserClient.post(
         ApiEndpoints.support.customerSupport(),
-        data
+        { ...data, turnstileToken: data.turnstileToken ?? '' }
       )
 
       setIsSubmitSuccessful(true)
@@ -246,22 +245,24 @@ export default function SupportForm() {
             </FormItem>
           )}
         />
-        <FormField
-          control={form.control}
-          name='turnstileToken'
-          disabled={isSubmitting}
-          render={() => (
-            <FormItem>
-              <FormControl>
-                <div
-                  ref={turnstileRef}
-                  className='min-h-[65px] w-full flex justify-center'
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+        {turnstileSiteKey && (
+          <FormField
+            control={form.control}
+            name='turnstileToken'
+            disabled={isSubmitting}
+            render={() => (
+              <FormItem>
+                <FormControl>
+                  <div
+                    ref={turnstileRef}
+                    className='min-h-[65px] w-full flex justify-center'
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        )}
         {isSubmitSuccessful && (
           <div className='flex items-center gap-2 text-success'>
             <Check className='h-4 w-4' /> We have received your message, we will

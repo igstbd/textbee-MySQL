@@ -1,9 +1,9 @@
 import { withoutPassword } from './auth.service'
-import type { UserDocument } from '../users/schemas/user.schema'
+import type { UserEntity } from '../database/entities/user.entity'
 
 // Fake document: only toObject() matters to the helper.
 const doc = (fields: Record<string, unknown>) =>
-  ({ toObject: () => ({ ...fields }) }) as unknown as UserDocument
+  ({ toObject: () => ({ ...fields }) }) as unknown as UserEntity
 
 describe('withoutPassword', () => {
   it('removes the password hash', () => {

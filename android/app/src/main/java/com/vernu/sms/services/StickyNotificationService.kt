@@ -78,7 +78,7 @@ class StickyNotificationService : Service() {
         }
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("textbee Active")
+            .setContentTitle("ecoTEXT Active")
             .setContentText("SMS gateway service is active")
             .setContentIntent(pendingIntent)
             .setOngoing(true)

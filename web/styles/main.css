@@ -9,9 +9,10 @@
  * v4 theme colors so utilities like bg-background, text-muted-foreground,
  * border-border, bg-primary and the brand-* ramp keep working.
  *
- * Warm stone neutrals with the brand orange accent (#EA580C, AA-tuned per
- * theme). Surfaces nest background > shell (card frame, sidebar) > card
- * (inset content). Every text token clears 4.5:1 on the surfaces it sits on.
+ * Green-tinted neutrals with the ecoTEXT emerald accent (#10B981, #34D399 in
+ * dark mode), teal support tones and a lime highlight. Surfaces nest
+ * background > shell (card frame, sidebar) > card (inset content). Every text
+ * token clears 4.5:1 on the surfaces it sits on.
  */
 @theme inline {
   --color-background: hsl(var(--background));
@@ -54,18 +55,21 @@
   --color-chart-4: hsl(var(--chart-4));
   --color-chart-5: hsl(var(--chart-5));
 
-  /* Warm modern orange ramp (Tailwind orange), 600 is the primary accent. */
-  --color-brand-50: #fff7ed;
-  --color-brand-100: #ffedd5;
-  --color-brand-200: #fed7aa;
-  --color-brand-300: #fdba74;
-  --color-brand-400: #fb923c;
-  --color-brand-500: #f97316;
-  --color-brand-600: #ea580c;
-  --color-brand-700: #c2410c;
-  --color-brand-800: #9a3412;
-  --color-brand-900: #7c2d12;
-  --color-brand-950: #431407;
+  /* ecoTEXT emerald ramp (Tailwind emerald), 500 is the primary accent. */
+  --color-brand-50: #ecfdf5;
+  --color-brand-100: #d1fae5;
+  --color-brand-200: #a7f3d0;
+  --color-brand-300: #6ee7b7;
+  --color-brand-400: #34d399;
+  --color-brand-500: #10b981;
+  --color-brand-600: #059669;
+  --color-brand-700: #047857;
+  --color-brand-800: #065f46;
+  --color-brand-900: #064e3b;
+  --color-brand-950: #022c22;
+  --color-teal-500: #14b8a6;
+  --color-teal-700: #0f766e;
+  --color-lime-500: #84cc16;
 
   --radius-xl: var(--radius);
   --radius-lg: calc(var(--radius) - 2px);
@@ -140,69 +144,69 @@
 
 :root {
   color-scheme: light;
-  --background: 40 23.1% 97.5%;
-  --foreground: 30 3.7% 10.6%;
-  --shell: 45 14.3% 94.5%;
+  --background: 160 20% 98%;
+  --foreground: 165 24% 10%;
+  --shell: 160 14% 95%;
   --card: 0 0% 100%;
-  --card-foreground: 30 3.7% 10.6%;
+  --card-foreground: 165 24% 10%;
   --popover: 0 0% 100%;
-  --popover-foreground: 30 3.7% 10.6%;
-  /* #EA580C family, darkened for AA text on light surfaces */
-  --primary: 21 90% 36%;
+  --popover-foreground: 165 24% 10%;
+  /* emerald #10B981 for fills; #047857 for AA body text on light surfaces */
+  --primary: 160.1 84.1% 39.4%;
   --brand-foreground: 0 0% 100%;
-  --secondary: 45 9.5% 91.8%;
-  --secondary-foreground: 30 3.7% 10.6%;
-  --muted: 45 9.5% 91.8%;
-  --muted-foreground: 40 4.6% 38.2%;
-  --subtle-foreground: 40 4.2% 41.8%;
-  --accent: 45 9.5% 91.8%;
-  --accent-foreground: 30 3.7% 10.6%;
+  --secondary: 160 14% 93%;
+  --secondary-foreground: 165 24% 11%;
+  --muted: 160 14% 93%;
+  --muted-foreground: 165 8% 38%;
+  --subtle-foreground: 165 7% 41%;
+  --accent: 160 14% 93%;
+  --accent-foreground: 165 24% 11%;
   --destructive: 0 73.9% 45.1%;
   --destructive-foreground: 0 0% 100%;
-  --success: 162.9 93.5% 24.3%;
+  --success: 174.7 76.6% 26.1%;
   --warning: 40.3 100% 27.5%;
-  --border: 40 11.1% 89.4%;
-  --input: 40 11.1% 89.4%;
-  --ring: 21 90% 36%;
-  --chart-1: 21 90% 48%;
-  --chart-2: 173 58% 39%;
-  --chart-3: 197 37% 24%;
-  --chart-4: 43 74% 66%;
-  --chart-5: 262 52% 55%;
+  --border: 160 12% 88%;
+  --input: 160 12% 88%;
+  --ring: 160.1 84.1% 39.4%;
+  --chart-1: 160.1 84.1% 39.4%;
+  --chart-2: 174.7 76.6% 26.1%;
+  --chart-3: 84.2 80.6% 44.1%;
+  --chart-4: 173.4 80.4% 40%;
+  --chart-5: 160 84% 30%;
   --radius: 0.75rem;
 }
 
 .dark {
   color-scheme: dark;
-  --background: 30 2.2% 18%;
-  --foreground: 0 0% 89.8%;
-  --shell: 30 2.8% 14.1%;
-  --card: 30 2.2% 18%;
-  --card-foreground: 0 0% 89.8%;
-  --popover: 30 1.8% 22%;
-  --popover-foreground: 0 0% 89.8%;
-  /* #EA580C family, lightened for AA text on dark surfaces */
-  --primary: 21 90% 62%;
-  --brand-foreground: 24 23.8% 8.2%;
-  --secondary: 30 1.8% 22%;
-  --secondary-foreground: 0 0% 89.8%;
-  --muted: 30 1.8% 22%;
-  --muted-foreground: 37.5 4.4% 64.3%;
-  --subtle-foreground: 34.3 3.4% 60.2%;
-  --accent: 30 1.8% 22%;
-  --accent-foreground: 0 0% 89.8%;
+  --background: 165 25% 8%;
+  --foreground: 160 18% 92%;
+  --shell: 165 25% 6%;
+  --card: 165 22% 10%;
+  --card-foreground: 160 18% 92%;
+  --popover: 165 22% 12%;
+  --popover-foreground: 160 18% 92%;
+  /* emerald #34D399 for dark surfaces */
+  --primary: 160.1 84.1% 54.3%;
+  --brand-foreground: 165 30% 7%;
+  --secondary: 165 20% 15%;
+  --secondary-foreground: 160 18% 92%;
+  --muted: 165 20% 15%;
+  --muted-foreground: 160 10% 65%;
+  --subtle-foreground: 160 9% 61%;
+  --accent: 165 20% 15%;
+  --accent-foreground: 160 18% 92%;
   --destructive: 0 87% 75.5%;
-  --destructive-foreground: 24 23.8% 8.2%;
-  --success: 158.1 64.4% 51.6%;
+  --destructive-foreground: 165 30% 7%;
+  --success: 173.4 80.4% 40%;
   --warning: 37.7 92.1% 50.2%;
-  --border: 30 3.1% 25.1%;
-  --input: 30 3.1% 25.1%;
-  --ring: 21 90% 62%;
-  --chart-1: 21 90% 52%;
-  --chart-2: 160 60% 45%;
-  --chart-3: 30 80% 55%;
-  --chart-4: 280 65% 60%;
-  --chart-5: 340 75% 55%;
+  --border: 165 15% 22%;
+  --input: 165 15% 22%;
+  --ring: 160.1 84.1% 54.3%;
+  --chart-1: 160.1 84.1% 54.3%;
+  --chart-2: 173.4 80.4% 40%;
+  --chart-3: 84.2 80.6% 44.1%;
+  --chart-4: 160 84% 39%;
+  --chart-5: 174.7 76.6% 26.1%;
 }
 
 /* Section and column labels: mono, uppercase, muted */

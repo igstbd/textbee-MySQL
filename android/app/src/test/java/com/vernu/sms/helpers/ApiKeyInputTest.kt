@@ -62,7 +62,7 @@ class ApiKeyInputTest {
 
     @Test
     fun aCommandOrALinkWithSpacesIsRefused() {
-        val short = ApiKeyInput.clean("curl -X 'POST' \\\n  'https://api.textbee.dev/api/v1/auth/api-keys'")
+        val short = ApiKeyInput.clean("curl -X 'POST' \\\n  'https://api.ecotext.dev/api/v1/auth/api-keys'")
         val long = ApiKeyInput.clean("curl -X 'POST' " + "-H 'accept: */*' ".repeat(200))
         for (command in listOf(short, long)) {
             assertEquals(ApiKeyInput.HAS_SPACES, ApiKeyInput.problem(command))

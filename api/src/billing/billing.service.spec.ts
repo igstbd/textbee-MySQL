@@ -3,7 +3,6 @@ import { getRepositoryToken } from '@nestjs/typeorm'
 import { DataSource } from 'typeorm'
 import { createHmac } from 'crypto'
 import { errors } from '@polar-sh/sdk/2026-10'
-import { Types } from 'mongoose'
 import { BillingService } from './billing.service'
 import { UserEntity } from '../database/entities/user.entity'
 import {
@@ -37,7 +36,7 @@ const dataSourceProvider = {
 describe('BillingService - checkout guards', () => {
   let service: BillingService
 
-  const user = { _id: new Types.ObjectId('507f1f77bcf86cd799439011') }
+  const user = { _id: '507f1f77bcf86cd799439011' }
   const req = { ip: '127.0.0.1' }
 
   const mockPlanModel = {
@@ -117,27 +116,13 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
   let service: BillingService
 
   const mockCheckoutSessionModel = {
-    updateOne: jest.fn(),
+    update: jest.fn(),
   }
   const mockCheckoutAttemptModel = {
     findOne: jest.fn(),
-    updateOne: jest.fn(),
+    createQueryBuilder: jest.fn(),
   }
   const emptyModel = {}
-  const sortArgs: unknown[] = []
-  const latestAttempt = (attempts: any[]) => (filter: any) => ({
-    sort: (order: unknown) => {
-      sortArgs.push(order)
-      return {
-        select: () => ({
-          lean: async () =>
-            attempts
-              .filter((a) => a.checkoutSessionId === filter.checkoutSessionId)
-              .sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime())[0] ?? null,
-        }),
-      }
-    },
-  })
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -170,10 +155,14 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
     service = module.get<BillingService>(BillingService)
 
     jest.clearAllMocks()
-    sortArgs.length = 0
-    mockCheckoutSessionModel.updateOne.mockResolvedValue({ modifiedCount: 1 })
-    mockCheckoutAttemptModel.findOne.mockImplementation(latestAttempt([]))
-    mockCheckoutAttemptModel.updateOne.mockResolvedValue({ modifiedCount: 1 })
+    mockCheckoutSessionModel.update.mockResolvedValue({ affected: 1 })
+    mockCheckoutAttemptModel.findOne.mockResolvedValue(null)
+    mockCheckoutAttemptModel.createQueryBuilder.mockReturnValue({
+      update: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue({ affected: 0 }),
+    })
   })
 
   // Nothing wrote isCompleted before this existed, so a checkout the customer
@@ -184,7 +173,7 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
       status: 'succeeded',
     })
 
-    expect(mockCheckoutSessionModel.updateOne).toHaveBeenCalledWith(
+    expect(mockCheckoutSessionModel.update).toHaveBeenCalledWith(
       { checkoutSessionId: 'checkout_abc' },
       expect.objectContaining({ isCompleted: true, completedAt: expect.any(Date) }),
     )
@@ -197,11 +186,37 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
       { _id: 'a3', checkoutSessionId: 'checkout_other', createdAt: new Date('2026-10-01T12:00:00Z') },
     ]
     const store = (rows: any[]) => {
-      mockCheckoutAttemptModel.findOne.mockImplementation(latestAttempt(rows))
-      mockCheckoutAttemptModel.updateOne.mockImplementation(async (filter, update) => {
-        const row = rows.find((r) => r._id === filter._id && !r.completedAt)
-        if (row) Object.assign(row, update.$set)
-        return { modifiedCount: row ? 1 : 0 }
+      mockCheckoutAttemptModel.findOne.mockImplementation(
+        async ({ where }: any) =>
+          rows
+            .filter((row) => row.checkoutSessionId === where.checkoutSessionId)
+            .sort(
+              (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+            )[0] ?? null,
+      )
+      mockCheckoutAttemptModel.createQueryBuilder.mockImplementation(() => {
+        let values: Record<string, any> = {}
+        let parameters: Record<string, any> = {}
+        const query: any = {
+          update: () => query,
+          set: (next: Record<string, any>) => {
+            values = next
+            return query
+          },
+          where: (_sql: string, next: Record<string, any>) => {
+            parameters = next
+            return query
+          },
+          execute: async () => {
+            const row = rows.find(
+              (candidate) =>
+                candidate._id === parameters.id && !candidate.completedAt,
+            )
+            if (row) Object.assign(row, values)
+            return { affected: row ? 1 : 0 }
+          },
+        }
+        return query
       })
     }
 
@@ -214,7 +229,10 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
         status: 'succeeded',
       })
 
-      expect(sortArgs).toEqual([{ createdAt: -1 }])
+      expect(mockCheckoutAttemptModel.findOne).toHaveBeenCalledWith({
+        where: { checkoutSessionId: 'checkout_abc' },
+        order: { createdAt: 'DESC' },
+      })
       expect(rows[1].completedAt).toBeInstanceOf(Date)
       expect(rows[0]).not.toHaveProperty('completedAt')
       expect(rows[2]).not.toHaveProperty('completedAt')
@@ -231,7 +249,7 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
 
       expect((rows[1] as any).completedAt).toBe(first)
       expect(rows[0]).not.toHaveProperty('completedAt')
-      expect(mockCheckoutAttemptModel.updateOne).toHaveBeenCalledTimes(1)
+      expect(mockCheckoutAttemptModel.createQueryBuilder).toHaveBeenCalledTimes(1)
     })
 
     it.each(['open', 'confirmed', 'failed', 'expired'])(
@@ -240,7 +258,7 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
         await service.syncCheckoutSessionStatus({ checkoutSessionId: 'checkout_abc', status })
 
         expect(mockCheckoutAttemptModel.findOne).not.toHaveBeenCalled()
-        expect(mockCheckoutAttemptModel.updateOne).not.toHaveBeenCalled()
+        expect(mockCheckoutAttemptModel.createQueryBuilder).not.toHaveBeenCalled()
       },
     )
 
@@ -265,7 +283,7 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
       status: 'expired',
     })
 
-    expect(mockCheckoutSessionModel.updateOne).toHaveBeenCalledWith(
+    expect(mockCheckoutSessionModel.update).toHaveBeenCalledWith(
       { checkoutSessionId: 'checkout_abc' },
       { isAbandoned: true },
     )
@@ -281,7 +299,7 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
         status,
       })
 
-      expect(mockCheckoutSessionModel.updateOne).not.toHaveBeenCalled()
+      expect(mockCheckoutSessionModel.update).not.toHaveBeenCalled()
     },
   )
 
@@ -293,7 +311,7 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
       status: 'succeeded',
     })
 
-    const [filter] = mockCheckoutSessionModel.updateOne.mock.calls[0]
+    const [filter] = mockCheckoutSessionModel.update.mock.calls[0]
     expect(filter).toEqual({ checkoutSessionId: 'checkout_stale' })
     expect(filter).not.toHaveProperty('user')
   })
@@ -304,12 +322,12 @@ describe('BillingService - syncCheckoutSessionStatus', () => {
       status: 'succeeded',
     })
 
-    expect(mockCheckoutSessionModel.updateOne).not.toHaveBeenCalled()
+    expect(mockCheckoutSessionModel.update).not.toHaveBeenCalled()
   })
 
   // A webhook handler that throws would make Polar retry the whole event.
   it('does not throw when the write fails', async () => {
-    mockCheckoutSessionModel.updateOne.mockRejectedValue(new Error('db down'))
+    mockCheckoutSessionModel.update.mockRejectedValue(new Error('db down'))
 
     await expect(
       service.syncCheckoutSessionStatus({
@@ -1046,6 +1064,7 @@ describe('BillingService - canPerformAction account checks', () => {
     const DAY = 24 * 60 * 60 * 1000
     const proPlan = { _id: 'plan_pro', name: 'pro', dailyLimit: -1, monthlyLimit: 5000, bulkSendLimit: -1 }
     const customPlan = { _id: 'plan_c', name: 'custom-acme', dailyLimit: 1000, monthlyLimit: 10000, bulkSendLimit: 500 }
+    const freePlan = { _id: 'plan_free', name: 'free', dailyLimit: 50, monthlyLimit: 300, bulkSendLimit: 50 }
     const daysAgo = (days: number) => new Date(Date.now() - days * DAY)
     const givenPastDue = (days: number, fields: Record<string, unknown> = {}, plan: any = proPlan) => {
       mockSubscriptionRepository.findOneBy.mockResolvedValue({
@@ -1054,7 +1073,9 @@ describe('BillingService - canPerformAction account checks', () => {
         pastDueAt: daysAgo(days),
         ...fields,
       })
-      mockPlanRepository.findOneBy.mockResolvedValue(plan)
+      mockPlanRepository.findOneBy.mockImplementation(async (where: any) =>
+        where?.name === 'free' ? freePlan : plan,
+      )
     }
     const givenCounts = (today: number, thisPeriod: number) =>
       mockUsageCounts.mockResolvedValueOnce(today).mockResolvedValueOnce(thisPeriod)
@@ -1167,7 +1188,9 @@ describe('BillingService - canPerformAction account checks', () => {
           status: 'past_due',
           pastDueAt,
         })
-        mockPlanRepository.findOneBy.mockResolvedValue(proPlan)
+        mockPlanRepository.findOneBy.mockImplementation(async (where: any) =>
+          where?.name === 'free' ? freePlan : proPlan,
+        )
       }
 
       it('starts exactly at the end of the grace period', async () => {
@@ -1317,9 +1340,10 @@ describe('BillingService - canPerformAction account checks', () => {
         pastDueAt: daysAgo(4),
         toObject: () => ({ status: 'past_due' }),
       }
-      mockSubscriptionRepository.findOneBy.mockReturnValue({
-        populate: jest.fn().mockResolvedValue(subscription),
-      })
+      mockSubscriptionRepository.findOneBy.mockResolvedValue(subscription)
+      mockPlanRepository.findOneBy.mockImplementation(async (where: any) =>
+        where?.name === 'free' ? freePlan : proPlan,
+      )
       givenCounts(12, 80)
 
       await expect(
@@ -1486,13 +1510,27 @@ describe('BillingService - first payment reporting', () => {
   const userId = '507f1f77bcf86cd799439011'
   const proPlan = { _id: 'plan_pro', name: 'pro' }
 
-  const mockPlanModel = { findOne: jest.fn() }
-  const mockSubscriptionModel = {
-    find: jest.fn(),
-    findOneAndUpdate: jest.fn(),
-    updateMany: jest.fn(),
+  const queryBuilder: any = {
+    update: () => queryBuilder,
+    set: () => queryBuilder,
+    where: () => queryBuilder,
+    andWhere: () => queryBuilder,
+    orderBy: () => queryBuilder,
+    addOrderBy: () => queryBuilder,
+    execute: jest.fn().mockResolvedValue({ affected: 0 }),
+    getMany: jest.fn().mockResolvedValue([]),
+    getCount: jest.fn().mockResolvedValue(0),
+    clone: () => queryBuilder,
   }
-  const mockUserModel = { findById: jest.fn() }
+  const mockPlanModel = { findOneBy: jest.fn() }
+  const mockSubscriptionModel = {
+    findOneBy: jest.fn(),
+    findBy: jest.fn(),
+    save: jest.fn(),
+    update: jest.fn(),
+    createQueryBuilder: jest.fn(() => queryBuilder),
+  }
+  const mockUserModel = { findOneBy: jest.fn() }
   const mockUsersService = { markMilestone: jest.fn() }
   const mockAnalyticsService = { purchase: jest.fn(), checkoutStarted: jest.fn() }
   const emptyModel = {}
@@ -1534,11 +1572,15 @@ describe('BillingService - first payment reporting', () => {
     service = module.get<BillingService>(BillingService)
 
     jest.clearAllMocks()
-    mockPlanModel.findOne.mockResolvedValue(proPlan)
-    mockSubscriptionModel.find.mockResolvedValue([])
-    mockSubscriptionModel.findOneAndUpdate.mockResolvedValue({ _id: 'row_1' })
-    mockSubscriptionModel.updateMany.mockResolvedValue({ modifiedCount: 0 })
-    mockUserModel.findById.mockResolvedValue({
+    mockPlanModel.findOneBy.mockResolvedValue(proPlan)
+    mockSubscriptionModel.findBy.mockResolvedValue([])
+    mockSubscriptionModel.findOneBy.mockResolvedValue(null)
+    mockSubscriptionModel.save.mockImplementation(async (value: any) => ({
+      _id: 'row_1',
+      ...value,
+    }))
+    mockSubscriptionModel.update.mockResolvedValue({ affected: 0 })
+    mockUserModel.findOneBy.mockResolvedValue({
       _id: userId,
       email: 'ada@example.com',
     })
@@ -1548,10 +1590,13 @@ describe('BillingService - first payment reporting', () => {
   it('clears the end cause when the subscription runs again', async () => {
     await service.switchPlan(activePayment)
 
-    const [filter, update] = mockSubscriptionModel.findOneAndUpdate.mock.calls[0]
-    expect(filter).toMatchObject({ polarSubscriptionId: 'sub_1', plan: proPlan._id, polarEndedAt: null })
-    expect(update.$unset).toEqual({ churnCause: 1 })
-    expect(update.$set.isActive).toBe(true)
+    const [saved] = mockSubscriptionModel.save.mock.calls[0]
+    expect(saved).toMatchObject({
+      polarSubscriptionId: 'sub_1',
+      plan: proPlan._id,
+      isActive: true,
+      churnCause: null,
+    })
   })
 
   it.each([
@@ -1560,7 +1605,8 @@ describe('BillingService - first payment reporting', () => {
   ])('keeps the end cause while the subscription is %s', async (_l, change) => {
     await service.switchPlan({ ...activePayment, ...change })
 
-    expect(mockSubscriptionModel.findOneAndUpdate.mock.calls[0][1]).not.toHaveProperty('$unset')
+    const [saved] = mockSubscriptionModel.save.mock.calls[0]
+    expect(saved).not.toHaveProperty('churnCause')
   })
 
   it('reports the sale the first time an account pays', async () => {
@@ -1613,7 +1659,7 @@ describe('BillingService - first payment reporting', () => {
   })
 
   it('still switches the plan when reporting fails', async () => {
-    mockUsersService.markMilestone.mockRejectedValue(new Error('mongo down'))
+    mockUsersService.markMilestone.mockRejectedValue(new Error('database down'))
 
     await expect(service.switchPlan(activePayment)).resolves.toEqual({
       success: true,
@@ -1627,14 +1673,14 @@ describe('BillingService - reads raise no usage notices', () => {
     const notifyOnce = jest.fn()
     const freePlan = { name: 'free', dailyLimit: 50, monthlyLimit: 300, bulkSendLimit: 50 }
     const service = new BillingService(
-      { findOne: jest.fn().mockResolvedValue(freePlan) } as any,
-      { findOne: jest.fn(() => ({ populate: jest.fn().mockResolvedValue(null) })) } as any,
-      {} as any,
-      { countDocuments: jest.fn().mockResolvedValue(300) } as any,
+      { findOneBy: jest.fn().mockResolvedValue(freePlan) } as any,
+      { findOneBy: jest.fn().mockResolvedValue(null) } as any,
       {} as any,
       {} as any,
+      {} as any,
+      {} as any,
+      { query: jest.fn().mockResolvedValue([{ count: 300 }]) } as any,
       { notifyOnce } as any,
-      {} as any,
       {} as any,
       {} as any,
       { getLivePromotion: async () => null } as any,
@@ -1654,16 +1700,74 @@ describe('BillingService - reads raise no usage notices', () => {
 
 describe('BillingService - payment retry state and end cause', () => {
   const eventAt = new Date('2026-09-20T12:00:00Z')
-  const build = ({ pastDue = null as any, storedPastDue = null as any } = {}) => {
-    const subscriptionModel = {
-      updateMany: jest.fn().mockResolvedValue({}),
-      exists: jest.fn().mockResolvedValue(pastDue),
+
+  type RecordedUpdate = {
+    set: Record<string, any>
+    conditions: Array<[string, Record<string, any>]>
+  }
+
+  const builder = (
+    updates: RecordedUpdate[],
+    count: () => number,
+    initial?: RecordedUpdate,
+  ) => {
+    const state: RecordedUpdate = {
+      set: { ...(initial?.set ?? {}) },
+      conditions: [...(initial?.conditions ?? [])],
     }
-    const payloadModel = { exists: jest.fn().mockResolvedValue(storedPastDue) }
+    const query: any = {
+      update: () => query,
+      set: (values: Record<string, any>) => {
+        Object.assign(state.set, values)
+        return query
+      },
+      where: (sql: string, parameters?: Record<string, any>) => {
+        state.conditions.push([sql, parameters ?? {}])
+        return query
+      },
+      andWhere: (sql: string, parameters?: Record<string, any>) => {
+        state.conditions.push([sql, parameters ?? {}])
+        return query
+      },
+      clone: () => builder(updates, count, state),
+      execute: async () => {
+        updates.push({
+          set: { ...state.set },
+          conditions: [...state.conditions],
+        })
+        return { affected: 1 }
+      },
+      getCount: async () => count(),
+      getMany: async () => [],
+    }
+    return query
+  }
+
+  const build = ({ pastDue = null as any, storedPastDue = null as any } = {}) => {
+    const updates: RecordedUpdate[] = []
+    let lastPayloadConditions: Array<[string, Record<string, any>]> = []
+    const subscriptionModel = {
+      createQueryBuilder: jest.fn(() =>
+        builder(updates, () => (pastDue ? 1 : 0)),
+      ),
+    }
+    const payloadModel = {
+      createQueryBuilder: jest.fn(() => {
+        const query: any = builder(updates, () => (storedPastDue ? 1 : 0))
+        query.where = (sql: string, parameters?: Record<string, any>) => {
+          lastPayloadConditions.push([sql, parameters ?? {}])
+          return query
+        }
+        query.andWhere = (sql: string, parameters?: Record<string, any>) => {
+          lastPayloadConditions.push([sql, parameters ?? {}])
+          return query
+        }
+        return query
+      }),
+    }
     const service = new BillingService(
       {} as any,
       subscriptionModel as any,
-      {} as any,
       {} as any,
       payloadModel as any,
       {} as any,
@@ -1671,9 +1775,14 @@ describe('BillingService - payment retry state and end cause', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
       { getLivePromotion: async () => null } as any,
     )
-    return { service, subscriptionModel, payloadModel }
+    return {
+      service,
+      updates,
+      payloadConditions: () => lastPayloadConditions,
+    }
   }
   const failedCancel = {
     polarSubscriptionId: 'sub_1',
@@ -1683,30 +1792,18 @@ describe('BillingService - payment retry state and end cause', () => {
     eventAt,
   }
 
-  const newer = {
-    polarSubscriptionId: 'sub_1',
-    $or: [{ statusEventAt: null }, { statusEventAt: { $lt: eventAt } }],
-  }
-
   it('keeps the first retry period start when the provider gives none', async () => {
-    const { service, subscriptionModel } = build()
+    const { service, updates } = build()
 
     await service.syncPastDue({ polarSubscriptionId: 'sub_1', status: 'past_due', eventAt })
 
-    expect(subscriptionModel.updateMany).toHaveBeenNthCalledWith(
-      1,
-      { ...newer, isActive: true, pastDueAt: null },
-      { $set: { pastDueAt: eventAt, statusEventAt: eventAt } },
-    )
-    expect(subscriptionModel.updateMany).toHaveBeenNthCalledWith(
-      2,
-      { ...newer, isActive: true },
-      { $set: { statusEventAt: eventAt } },
-    )
+    expect(updates).toHaveLength(2)
+    expect(updates[0].set).toEqual({ pastDueAt: eventAt, statusEventAt: eventAt })
+    expect(updates[1].set).toEqual({ statusEventAt: eventAt })
   })
 
   it('uses the provider time when present', async () => {
-    const { service, subscriptionModel } = build()
+    const { service, updates } = build()
 
     await service.syncPastDue({
       polarSubscriptionId: 'sub_1',
@@ -1715,29 +1812,32 @@ describe('BillingService - payment retry state and end cause', () => {
       eventAt,
     })
 
-    expect(subscriptionModel.updateMany).toHaveBeenCalledWith(
-      { ...newer, isActive: true },
-      { $set: { pastDueAt: new Date('2026-09-18T00:00:00Z'), statusEventAt: eventAt } },
-    )
-  })
-
-  it('clears the retry period only for an event newer than the last one applied', async () => {
-    const { service, subscriptionModel } = build()
-
-    await service.syncPastDue({ polarSubscriptionId: 'sub_1', status: 'active', eventAt })
-
-    expect(subscriptionModel.updateMany).toHaveBeenCalledWith(newer, {
-      $set: { statusEventAt: eventAt },
-      $unset: { pastDueAt: 1 },
+    expect(updates).toHaveLength(1)
+    expect(updates[0].set).toEqual({
+      pastDueAt: new Date('2026-09-18T00:00:00Z'),
+      statusEventAt: eventAt,
     })
   })
 
+  it('clears the retry period only for an event newer than the last one applied', async () => {
+    const { service, updates } = build()
+
+    await service.syncPastDue({ polarSubscriptionId: 'sub_1', status: 'active', eventAt })
+
+    expect(updates).toHaveLength(1)
+    expect(updates[0].set).toEqual({ statusEventAt: eventAt, pastDueAt: null })
+    expect(updates[0].conditions).toContainEqual([
+      '(status_event_at IS NULL OR status_event_at < :eventAt)',
+      { eventAt },
+    ])
+  })
+
   it('ignores other statuses', async () => {
-    const { service, subscriptionModel } = build()
+    const { service, updates } = build()
 
     await service.syncPastDue({ polarSubscriptionId: 'sub_1', status: 'canceled', eventAt })
 
-    expect(subscriptionModel.updateMany).not.toHaveBeenCalled()
+    expect(updates).toHaveLength(0)
   })
 
   it('reads an immediate end after a retry period as payment_failed', async () => {
@@ -1747,15 +1847,22 @@ describe('BillingService - payment retry state and end cause', () => {
   })
 
   it('falls back to a stored past_due payload from the last 35 days', async () => {
-    const { service, payloadModel } = build({ storedPastDue: { _id: 'p' } })
+    const { service, payloadConditions } = build({ storedPastDue: { _id: 'p' } })
 
     await expect(service.churnCause(failedCancel)).resolves.toBe('payment_failed')
-    const filter = payloadModel.exists.mock.calls[0][0]
-    expect(filter).toMatchObject({
-      'payload.data.id': 'sub_1',
-      'payload.data.status': 'past_due',
-    })
-    expect(eventAt.getTime() - filter.createdAt.$gte.getTime()).toBe(35 * 86400000)
+    const conditions = payloadConditions()
+    expect(conditions).toContainEqual([
+      'payload.polarSubscriptionId = :polarSubscriptionId',
+      { polarSubscriptionId: 'sub_1' },
+    ])
+    expect(conditions).toContainEqual([
+      'JSON_UNQUOTE(JSON_EXTRACT(payload.payload, "$.data.status")) = :status',
+      { status: 'past_due' },
+    ])
+    const since = conditions.find(
+      ([sql]) => sql === 'payload.createdAt >= :since',
+    )?.[1] as any
+    expect(eventAt.getTime() - since.since.getTime()).toBe(35 * 86400000)
   })
 
   it.each([
@@ -1779,21 +1886,29 @@ describe('BillingService - payment retry state and end cause', () => {
 describe('BillingService - new checkout session', () => {
   it('restarts the stored session on every new checkout', async () => {
     const plan = { name: 'pro', polarMonthlyProductId: 'prod_m', polarYearlyProductId: 'prod_y' }
+    const checkoutQuery: any = {
+      where: () => checkoutQuery,
+      andWhere: () => checkoutQuery,
+      getOne: jest.fn().mockResolvedValue(null),
+      getMany: jest.fn().mockResolvedValue([]),
+    }
     const checkoutSessionModel = {
-      findOne: jest.fn().mockResolvedValue(null),
-      updateOne: jest.fn().mockReturnValue({ catch: jest.fn() }),
+      findOneBy: jest.fn().mockResolvedValue(null),
+      createQueryBuilder: jest.fn(() => checkoutQuery),
+      create: jest.fn((value: any) => value),
+      save: jest.fn().mockResolvedValue({}),
     }
     const service = new BillingService(
-      { findOne: jest.fn().mockResolvedValue(plan) } as any,
-      { findOne: jest.fn(() => ({ populate: jest.fn().mockResolvedValue(null) })) } as any,
-      {} as any,
+      { findOneBy: jest.fn().mockResolvedValue(plan) } as any,
+      { findOneBy: jest.fn().mockResolvedValue(null) } as any,
       {} as any,
       {} as any,
       checkoutSessionModel as any,
       {} as any,
+      { query: jest.fn().mockResolvedValue([{ count: 0 }]) } as any,
+      {} as any,
       {} as any,
       { checkoutStarted: jest.fn() } as any,
-      {} as any,
       { getLivePromotion: async () => null } as any,
     )
     ;(service as any).polarApi = {
@@ -1809,7 +1924,7 @@ describe('BillingService - new checkout session', () => {
     delete process.env.POLAR_DEFAULT_DISCOUNT_ID
 
     await service.getCheckoutUrl({
-      user: { _id: new Types.ObjectId('507f1f77bcf86cd799439011'), email: 'a@example.com' },
+      user: { _id: '507f1f77bcf86cd799439011', email: 'a@example.com' },
       payload: { planName: 'pro', billingInterval: 'monthly' },
       req: { ip: '127.0.0.1', headers: {} },
     })
@@ -1824,51 +1939,86 @@ describe('BillingService - new checkout session', () => {
       }),
     )
 
-    const [filter, update, options] = checkoutSessionModel.updateOne.mock.calls[0]
-    expect(filter).toEqual({ user: expect.any(Types.ObjectId) })
-    expect(update.$set).toMatchObject({
+    const [saved] = checkoutSessionModel.save.mock.calls[0]
+    expect(saved).toMatchObject({
+      user: '507f1f77bcf86cd799439011',
       checkoutSessionId: 'co_2',
       isCompleted: false,
       isAbandoned: false,
     })
-    expect(update.$set.sessionStartedAt).toBeInstanceOf(Date)
-    expect(update.$set.expiresAt).toEqual(new Date('2026-09-28T00:00:00Z'))
-    expect(update.$unset).toEqual({ completedAt: 1 })
-    expect(options).toEqual({ upsert: true })
+    expect(saved.sessionStartedAt).toBeInstanceOf(Date)
+    expect(saved.expiresAt).toEqual(new Date('2026-09-28T00:00:00Z'))
+    expect(saved.completedAt).toBeNull()
   })
 })
 
 describe('BillingService - Polar SDK calls', () => {
   const env = { ...process.env }
-  const userId = new Types.ObjectId('507f1f77bcf86cd799439011')
+  const userId = '507f1f77bcf86cd799439011'
 
   const build = ({
     plan = null as any,
     current = null as any,
     promotion = null as any,
   } = {}) => {
+    const chain: any = {
+      where: () => chain,
+      andWhere: () => chain,
+      orderBy: () => chain,
+      addOrderBy: () => chain,
+      getOne: jest.fn().mockResolvedValue(current),
+      getMany: jest.fn().mockResolvedValue(current ? [current] : []),
+      getCount: jest.fn().mockResolvedValue(0),
+      update: () => chain,
+      set: () => chain,
+      execute: jest.fn().mockResolvedValue({ affected: 0 }),
+    }
     const subscriptionModel = {
-      findOne: jest.fn(() => ({ populate: jest.fn().mockResolvedValue(current) })),
-      updateOne: jest.fn().mockReturnValue({ catch: jest.fn() }),
+      findOneBy: jest.fn().mockResolvedValue(current),
+      findBy: jest.fn().mockResolvedValue(current ? [current] : []),
+      save: jest.fn(async (value: any) => ({ ...current, ...value })),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      createQueryBuilder: jest.fn(() => chain),
     }
     const checkoutSessionModel = {
-      updateOne: jest.fn().mockReturnValue({ catch: jest.fn() }),
+      findOneBy: jest.fn().mockResolvedValue(null),
+      createQueryBuilder: jest.fn(() => chain),
+      save: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockResolvedValue({ affected: 0 }),
     }
-    const checkoutAttemptModel = { create: jest.fn().mockResolvedValue({}) }
+    const checkoutAttemptModel = {
+      create: jest.fn().mockResolvedValue({}),
+      save: jest.fn().mockResolvedValue({}),
+    }
+    const planRepository = {
+      findOneBy: jest.fn(async (where: any) => {
+        if (where?.name === plan?.name) return plan
+        if (where?._id === plan?._id) return plan
+        if (current && where?._id === current.plan) {
+          return { _id: current.plan, name: 'starter' }
+        }
+        return plan
+      }),
+    }
     const service = new BillingService(
-      { findOne: jest.fn().mockResolvedValue(plan) } as any,
+      planRepository as any,
       subscriptionModel as any,
       {} as any,
       {} as any,
-      {} as any,
       checkoutSessionModel as any,
-      {} as any,
-      {} as any,
-      {} as any,
       checkoutAttemptModel as any,
+      { query: jest.fn().mockResolvedValue([{ count: 0 }]) } as any,
+      {} as any,
+      {} as any,
+      {} as any,
       { getLivePromotion: async () => promotion } as any,
     )
-    return { service, subscriptionModel, checkoutAttemptModel }
+    return {
+      service,
+      subscriptionModel,
+      checkoutSessionModel,
+      checkoutAttemptModel,
+    }
   }
 
   afterEach(() => {
@@ -1933,13 +2083,19 @@ describe('BillingService - Polar SDK calls', () => {
   })
 
   describe('plan change', () => {
-    const plan = { name: 'pro', polarMonthlyProductId: 'prod_pro_m', polarYearlyProductId: 'prod_pro_y' }
+    const plan = {
+      _id: 'plan_pro',
+      name: 'pro',
+      polarMonthlyProductId: 'prod_pro_m',
+      polarYearlyProductId: 'prod_pro_y',
+    }
     const current = {
       _id: 'local_sub',
-      plan: { name: 'starter' },
+      plan: 'plan_starter',
       recurringInterval: 'month',
       polarSubscriptionId: 'sub_1',
     }
+    const starterPlan = { _id: 'plan_starter', name: 'starter' }
     const polarSubscription = {
       id: 'sub_1',
       status: 'active',
@@ -2048,7 +2204,7 @@ describe('BillingService - Polar SDK calls', () => {
           discount_id: 'disc_live',
         })
         expect(switchPlan.mock.calls[0][0].discountId).toBe('disc_live')
-        expect(checkoutAttemptModel.create.mock.calls[0][0].discountId).toBe('disc_live')
+        expect(checkoutAttemptModel.save.mock.calls[0][0].discountId).toBe('disc_live')
       })
 
       it('keeps a discount the subscription already has', async () => {
@@ -2061,7 +2217,7 @@ describe('BillingService - Polar SDK calls', () => {
         await flush()
 
         expect(update).toHaveBeenCalledWith('sub_1', { product_id: 'prod_pro_y' })
-        expect(checkoutAttemptModel.create.mock.calls[0][0].discountId).toBeNull()
+        expect(checkoutAttemptModel.save.mock.calls[0][0].discountId).toBeNull()
       })
 
       it('sends no discount when the promotion does not cover the new product', async () => {
@@ -2096,7 +2252,7 @@ describe('BillingService - Polar SDK calls', () => {
           discount_id: 'disc_live',
         })
         expect(update).toHaveBeenNthCalledWith(2, 'sub_1', { product_id: 'prod_pro_y' })
-        expect(checkoutAttemptModel.create.mock.calls[0][0].discountId).toBeNull()
+        expect(checkoutAttemptModel.save.mock.calls[0][0].discountId).toBeNull()
         expect(warn).toHaveBeenCalledWith(
           'plan change with promotion discount disc_live was refused (422) for plan pro (yearly), retrying without it',
         )
@@ -2210,7 +2366,7 @@ describe('BillingService - Polar SDK calls', () => {
         await change(service)
         await flush()
 
-        expect(checkoutAttemptModel.create.mock.calls[0][0].discountId).toBeNull()
+        expect(checkoutAttemptModel.save.mock.calls[0][0].discountId).toBeNull()
       })
 
       it('lifts a scheduled cancellation, then applies the promotion with the product', async () => {
@@ -2341,14 +2497,14 @@ describe('BillingService - Polar SDK calls', () => {
         active: true,
         limit: 1,
       })
-      expect(subscriptionModel.updateOne).toHaveBeenCalledWith(
+      expect(subscriptionModel.update).toHaveBeenCalledWith(
         { _id: 'local_sub' },
         { polarSubscriptionId: 'sub_1', polarCustomerId: 'cus_1' },
       )
     })
 
     describe('same plan', () => {
-      const onPro = { ...current, plan: { name: 'pro' } }
+      const onPro = { ...current, plan: 'plan_pro' }
       const request = (service: BillingService) =>
         service.changePlan({
           user: { _id: userId },
@@ -2430,30 +2586,65 @@ describe('BillingService - Polar SDK calls', () => {
 })
 
 describe('BillingService - checkout attempts', () => {
-  const userId = new Types.ObjectId('507f1f77bcf86cd799439011')
-  const plan = { name: 'pro', polarMonthlyProductId: 'prod_m', polarYearlyProductId: 'prod_y' }
+  const userId = '507f1f77bcf86cd799439011'
+  const plan = {
+    _id: 'plan_pro',
+    name: 'pro',
+    polarMonthlyProductId: 'prod_m',
+    polarYearlyProductId: 'prod_y',
+  }
   const flush = () => new Promise((resolve) => setImmediate(resolve))
 
   const build = ({ current = null as any, cached = null as any } = {}) => {
-    const checkoutSessionModel = {
-      findOne: jest.fn().mockResolvedValue(cached),
-      updateOne: jest.fn().mockReturnValue({ catch: jest.fn() }),
+    const chain: any = {
+      where: () => chain,
+      andWhere: () => chain,
+      getOne: jest.fn().mockResolvedValue(cached),
+      getMany: jest.fn().mockResolvedValue(current ? [current] : []),
+      getCount: jest.fn().mockResolvedValue(0),
+      update: () => chain,
+      set: () => chain,
+      execute: jest.fn().mockResolvedValue({ affected: 0 }),
     }
-    const checkoutAttemptModel = { create: jest.fn().mockResolvedValue({}) }
+    const checkoutSessionModel = {
+      findOneBy: jest.fn().mockResolvedValue(cached),
+      createQueryBuilder: jest.fn(() => chain),
+      create: jest.fn((value: any) => value),
+      save: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockResolvedValue({ affected: 0 }),
+    }
+    const checkoutAttemptModel = {
+      create: jest.fn((value: any) => value),
+      save: jest.fn().mockResolvedValue({}),
+    }
+    const subscriptionModel = {
+      findOneBy: jest.fn().mockResolvedValue(current),
+      findBy: jest.fn().mockResolvedValue(current ? [current] : []),
+      save: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockResolvedValue({ affected: 0 }),
+      createQueryBuilder: jest.fn(() => chain),
+    }
+    const planRepository = {
+      findOneBy: jest.fn(async (where: any) => {
+        if (where?.name === plan.name) return plan
+        if (where?._id === plan._id) return plan
+        if (current && where?._id === current.plan) {
+          return { _id: current.plan, name: 'starter' }
+        }
+        return plan
+      }),
+    }
     const service = new BillingService(
-      { findOne: jest.fn().mockResolvedValue(plan) } as any,
-      {
-        findOne: jest.fn(() => ({ populate: jest.fn().mockResolvedValue(current) })),
-        updateOne: jest.fn().mockReturnValue({ catch: jest.fn() }),
-      } as any,
-      {} as any,
+      planRepository as any,
+      subscriptionModel as any,
       {} as any,
       {} as any,
       checkoutSessionModel as any,
+      checkoutAttemptModel as any,
+      {} as any,
       {} as any,
       {} as any,
       { checkoutStarted: jest.fn() } as any,
-      checkoutAttemptModel as any,
       { getLivePromotion: async () => null } as any,
     )
     const create = jest.fn().mockResolvedValue({
@@ -2489,20 +2680,22 @@ describe('BillingService - checkout attempts', () => {
     })
     await flush()
 
-    expect(checkoutAttemptModel.create).toHaveBeenCalledWith({
-      user: userId,
-      kind: 'checkout',
-      planName: 'pro',
-      billingInterval: 'yearly',
-      from: 'app_billing',
-      ref: 'x-1',
-      priorFrom: 'email',
-      priorRef: 'U1',
-      fromCookie: false,
-      checkoutSessionId: 'co_9',
-      reusedCheckout: false,
-      discountId: null,
-    })
+    expect(checkoutAttemptModel.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: userId,
+        kind: 'checkout',
+        planName: 'pro',
+        billingInterval: 'yearly',
+        from: 'app_billing',
+        ref: 'x-1',
+        priorFrom: 'email',
+        priorRef: 'U1',
+        fromCookie: false,
+        checkoutSessionId: 'co_9',
+        reusedCheckout: false,
+        discountId: null,
+      }),
+    )
     expect(create.mock.calls[0][0].metadata).toMatchObject({
       checkoutFrom: 'app_billing',
       checkoutRef: 'x-1',
@@ -2523,7 +2716,7 @@ describe('BillingService - checkout attempts', () => {
     ).resolves.toEqual({ redirectUrl: 'https://pay.test/co_9' })
     await flush()
 
-    const attempt = checkoutAttemptModel.create.mock.calls[0][0]
+    const attempt = checkoutAttemptModel.save.mock.calls[0][0]
     expect(attempt).toMatchObject({ priorRef: 'ok_ref' })
     expect(attempt).not.toHaveProperty('from')
     expect(attempt).not.toHaveProperty('ref')
@@ -2548,23 +2741,25 @@ describe('BillingService - checkout attempts', () => {
     await flush()
 
     expect(create).not.toHaveBeenCalled()
-    expect(checkoutAttemptModel.create).toHaveBeenCalledWith({
-      user: userId,
-      kind: 'checkout',
-      planName: 'pro',
-      billingInterval: 'yearly',
-      from: 'email',
-      ref: 'U2',
-      checkoutSessionId: 'co_cached',
-      reusedCheckout: true,
-      discountId: null,
-    })
+    expect(checkoutAttemptModel.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: userId,
+        kind: 'checkout',
+        planName: 'pro',
+        billingInterval: 'yearly',
+        from: 'email',
+        ref: 'U2',
+        checkoutSessionId: 'co_cached',
+        reusedCheckout: true,
+        discountId: null,
+      }),
+    )
   })
 
   it('never fails the checkout when the attempt write fails', async () => {
     const { service, checkoutAttemptModel } = build()
     const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
-    checkoutAttemptModel.create.mockRejectedValue(new Error('db down'))
+    checkoutAttemptModel.save.mockRejectedValue(new Error('db down'))
 
     await expect(checkout(service, { from: 'app_billing' })).resolves.toEqual({
       redirectUrl: 'https://pay.test/co_9',
@@ -2577,7 +2772,7 @@ describe('BillingService - checkout attempts', () => {
   describe('plan change', () => {
     const current = {
       _id: 'local_sub',
-      plan: { name: 'starter' },
+      plan: 'plan_starter',
       recurringInterval: 'month',
       polarSubscriptionId: 'sub_1',
     }
@@ -2599,7 +2794,7 @@ describe('BillingService - checkout attempts', () => {
       await flush()
 
       expect(result.planChange).toBeDefined()
-      expect(checkoutAttemptModel.create).not.toHaveBeenCalled()
+      expect(checkoutAttemptModel.save).not.toHaveBeenCalled()
     })
 
     it('records a completed plan change', async () => {
@@ -2624,17 +2819,19 @@ describe('BillingService - checkout attempts', () => {
       })
       await flush()
 
-      expect(checkoutAttemptModel.create).toHaveBeenCalledWith({
-        user: userId,
-        kind: 'plan_change',
-        planName: 'pro',
-        billingInterval: 'yearly',
-        from: 'app_billing_yearly',
-        priorFrom: 'email',
-        priorRef: 'yearly_switch',
-        completedAt: expect.any(Date),
-        discountId: null,
-      })
+      expect(checkoutAttemptModel.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user: userId,
+          kind: 'plan_change',
+          planName: 'pro',
+          billingInterval: 'yearly',
+          from: 'app_billing_yearly',
+          priorFrom: 'email',
+          priorRef: 'yearly_switch',
+          completedAt: expect.any(Date),
+          discountId: null,
+        }),
+      )
     })
 
     it('records nothing when the change fails', async () => {
@@ -2655,7 +2852,7 @@ describe('BillingService - checkout attempts', () => {
       ).rejects.toBeDefined()
       await flush()
 
-      expect(checkoutAttemptModel.create).not.toHaveBeenCalled()
+      expect(checkoutAttemptModel.save).not.toHaveBeenCalled()
     })
   })
 })
@@ -2664,14 +2861,14 @@ describe('BillingService - webhook limit', () => {
   let service: BillingService
   const userId = '507f1f77bcf86cd799439011'
 
-  const mockPlanModel = { findOne: jest.fn() }
-  const mockSubscriptionModel = { findOne: jest.fn() }
+  const mockPlanModel = { findOneBy: jest.fn() }
+  const mockSubscriptionModel = { findOneBy: jest.fn() }
   const emptyModel = {}
 
-  const subscribed = (subscription: Record<string, unknown> | null) =>
-    mockSubscriptionModel.findOne.mockReturnValue({
-      populate: jest.fn().mockResolvedValue(subscription),
-    })
+  const subscribed = (subscription: Record<string, any> | null) => {
+    mockSubscriptionModel.findOneBy.mockResolvedValue(subscription)
+    mockPlanModel.findOneBy.mockResolvedValue(subscription?.plan ?? null)
+  }
 
   const basePlan = { dailyLimit: 50, monthlyLimit: 300, bulkSendLimit: 50 }
   const originalEnv = process.env.MAX_WEBHOOKS_PER_USER
@@ -2732,7 +2929,7 @@ describe('BillingService - webhook limit', () => {
 
   it('uses the free plan value when there is no subscription', async () => {
     subscribed(null)
-    mockPlanModel.findOne.mockResolvedValue({
+    mockPlanModel.findOneBy.mockResolvedValue({
       ...basePlan,
       name: 'free',
       webhookLimit: 2,
@@ -2754,7 +2951,7 @@ describe('BillingService - webhook limit', () => {
   it('falls back to MAX_WEBHOOKS_PER_USER without capping it at 25', async () => {
     process.env.MAX_WEBHOOKS_PER_USER = '100'
     subscribed(null)
-    mockPlanModel.findOne.mockResolvedValue({ ...basePlan, name: 'free' })
+    mockPlanModel.findOneBy.mockResolvedValue({ ...basePlan, name: 'free' })
 
     const limits = await service.getUserLimits(userId)
 
@@ -2795,7 +2992,7 @@ describe('BillingService - webhook limit', () => {
 })
 
 describe('BillingService - checkout promotion', () => {
-  const userId = new Types.ObjectId('507f1f77bcf86cd799439011')
+  const userId = '507f1f77bcf86cd799439011'
   const plan = {
     name: 'pro',
     monthlyPrice: 1000,
@@ -2820,26 +3017,50 @@ describe('BillingService - checkout promotion', () => {
   const flush = () => new Promise((resolve) => setImmediate(resolve))
 
   const build = ({ promotion = live as any, cached = null as any, plans = [plan] as any[] } = {}) => {
+    const chain: any = {
+      where: () => chain,
+      andWhere: () => chain,
+      getOne: jest.fn().mockResolvedValue(cached),
+      getMany: jest.fn().mockResolvedValue([]),
+      getCount: jest.fn().mockResolvedValue(0),
+      update: () => chain,
+      set: () => chain,
+      execute: jest.fn().mockResolvedValue({ affected: 0 }),
+    }
     const planModel = {
-      findOne: jest.fn().mockResolvedValue(plan),
-      find: jest.fn(() => ({ lean: jest.fn().mockResolvedValue(plans) })),
+      findOneBy: jest.fn().mockResolvedValue(plan),
+      findBy: jest.fn().mockResolvedValue(plans),
+      find: jest.fn().mockResolvedValue(plans),
     }
     const checkoutSessionModel = {
-      findOne: jest.fn().mockResolvedValue(cached),
-      updateOne: jest.fn().mockReturnValue({ catch: jest.fn() }),
+      findOneBy: jest.fn().mockResolvedValue(cached),
+      createQueryBuilder: jest.fn(() => chain),
+      create: jest.fn((value: any) => value),
+      save: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockResolvedValue({ affected: 0 }),
     }
-    const checkoutAttemptModel = { create: jest.fn().mockResolvedValue({}) }
+    const checkoutAttemptModel = {
+      create: jest.fn((value: any) => value),
+      save: jest.fn().mockResolvedValue({}),
+    }
+    const subscriptionModel = {
+      findOneBy: jest.fn().mockResolvedValue(null),
+      findBy: jest.fn().mockResolvedValue([]),
+      save: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockResolvedValue({ affected: 0 }),
+      createQueryBuilder: jest.fn(() => chain),
+    }
     const service = new BillingService(
       planModel as any,
-      { findOne: jest.fn(() => ({ populate: jest.fn().mockResolvedValue(null) })) } as any,
-      {} as any,
+      subscriptionModel as any,
       {} as any,
       {} as any,
       checkoutSessionModel as any,
+      checkoutAttemptModel as any,
+      { query: jest.fn().mockResolvedValue([{ count: 0 }]) } as any,
       {} as any,
       {} as any,
       { checkoutStarted: jest.fn() } as any,
-      checkoutAttemptModel as any,
       { getLivePromotion: async () => promotion } as any,
     )
     const create = jest.fn().mockResolvedValue({
@@ -2900,8 +3121,8 @@ describe('BillingService - checkout promotion', () => {
       await flush()
 
       expect(create.mock.calls[0][0].discount_id).toBe('disc_live')
-      expect(checkoutSessionModel.updateOne.mock.calls[0][1].$set.discountId).toBe('disc_live')
-      expect(checkoutAttemptModel.create.mock.calls[0][0].discountId).toBe('disc_live')
+      expect(checkoutSessionModel.save.mock.calls[0][0].discountId).toBe('disc_live')
+      expect(checkoutAttemptModel.save.mock.calls[0][0].discountId).toBe('disc_live')
     })
 
     it('attaches nothing when the promotion does not cover the chosen interval', async () => {
@@ -2910,7 +3131,7 @@ describe('BillingService - checkout promotion', () => {
       await checkout(service, { billingInterval: 'monthly' })
 
       expect(create.mock.calls[0][0]).not.toHaveProperty('discount_id')
-      expect(checkoutSessionModel.updateOne.mock.calls[0][1].$set.discountId).toBeNull()
+      expect(checkoutSessionModel.save.mock.calls[0][0].discountId).toBeNull()
     })
 
     it('attaches nothing when no promotion is live', async () => {
@@ -2961,8 +3182,8 @@ describe('BillingService - checkout promotion', () => {
       expect(create).toHaveBeenCalledTimes(2)
       expect(create.mock.calls[0][0].discount_id).toBe('disc_live')
       expect(create.mock.calls[1][0]).not.toHaveProperty('discount_id')
-      expect(checkoutSessionModel.updateOne.mock.calls[0][1].$set.discountId).toBeNull()
-      expect(checkoutAttemptModel.create.mock.calls[0][0].discountId).toBeNull()
+      expect(checkoutSessionModel.save.mock.calls[0][0].discountId).toBeNull()
+      expect(checkoutAttemptModel.save.mock.calls[0][0].discountId).toBeNull()
       expect(warn).toHaveBeenCalledWith(
         'checkout with promotion discount disc_live was refused (422) for plan pro (yearly), retrying without it',
       )
